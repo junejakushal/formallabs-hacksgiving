@@ -19,6 +19,9 @@ ENABLED = bool(CLIENT)
 
 def call(url, token=None, data=None, method=None):
     headers = {"Accept": "application/json", "User-Agent": "FormalLabs/1.0"}
+    if url.startswith(API + "/"):
+        headers.update({"Accept": "application/vnd.github+json",
+                        "X-GitHub-Api-Version": "2026-03-10"})
     if token:
         headers["Authorization"] = f"Bearer {token}"
     if data is not None:
