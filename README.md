@@ -32,3 +32,12 @@ For the flagged demo, change the fixture to `{"order":"descending"}` and submit 
 ## Demo
 
 Show a push, the advisory GitHub result, and the linked dashboard run. Switch the fixture to descending for a second push and show the ordering evidence and Resend delivery status. Describe the project as a Sprite-hosted CI verification agent that checks an explicit invariant over a finite domain and leaves an auditable run record.
+
+## Enable self-serve GitHub onboarding
+
+1. In GitHub Developer Settings, register a GitHub App named FormalLabs. Use the dashboard as the homepage and set the callback URL to `https://formallabs-juneja.fly.dev/github/callback`. Enable expiring user tokens. Disable webhooks, grant repository Contents read-only access (Metadata read-only is automatic), and allow installation by any account. Generate a client secret and private key.
+2. On the Fly Machine, set `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, and `GITHUB_APP_PRIVATE_KEY` using Fly Secrets. Also set `FORMALLABS_SESSION_KEY` to a Fernet key generated with `Fernet.generate_key()` and `FORMALLABS_WORKFLOW_SHA` to the full commit SHA containing the published `.github/workflows/verify.yml`. Set `FORMALLABS_LEGACY_REPO_ID=1475403690` to migrate the existing demo history. Back up the volume before enabling the migration. Install the app on the legacy demo repository before turning onboarding on.
+3. Sign in, connect selected repositories and copy the pinned snippet from the dashboard. New repositories require no CI key. Keep the legacy demo key until an OIDC push passes, then replace its old caller workflow and revoke the key.
+4. Pilot with a second GitHub account and both a public and a private repository. Verify direct run URLs are inaccessible to accounts without repository access. A missing scheduling fixture produces a skipped run. Customer repositories do not send email.
+
+The GitHub App credentials and encrypted browser sessions live on the Fly Machine. The Sprite receives a fresh token for the individual repository when it executes a run. Keep the previously configured GitHub connector for legacy demo traffic during cutover.

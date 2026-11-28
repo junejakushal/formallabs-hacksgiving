@@ -16,6 +16,11 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlencode
 from urllib.request import Request, urlopen
 
+from http.cookies import SimpleCookie
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
+
+import github_access as github
 from verifier import DemoVerifier
 
 REPO = os.getenv("FORMALLABS_REPO", "demo/formallabs-hacksgiving").lower()
@@ -23,6 +28,7 @@ DB = os.getenv("FORMALLABS_DB", "runs.sqlite")
 BASE = os.getenv("FORMALLABS_URL", "http://localhost:8080").rstrip("/")
 ADMIN = os.getenv("FORMALLABS_ADMIN_PASSWORD", "")
 GATEWAY = os.getenv("GITHUB_CONNECTOR_URL", "https://api.sprites.dev/v1/gateway/github").rstrip("/")
+LEGACY_REPO_ID = int(os.getenv("FORMALLABS_LEGACY_REPO_ID", "0"))
 WORKER_ONLY = os.getenv("FORMALLABS_WORKER_ONLY") == "1"
 WORKER_URL = os.getenv("FORMALLABS_WORKER_URL", "").rstrip("/")
 WORKER_KEY = os.getenv("FORMALLABS_WORKER_KEY", "")
@@ -60,6 +66,17 @@ def init():
         CREATE TABLE IF NOT EXISTS events (
             id INTEGER PRIMARY KEY, run TEXT, time TEXT, message TEXT);
         """)
+        if "repo_id" not in {column[1] for column in conn.execute("PRAGMA table_info(runs)")}:
+            conn.execute("ALTER TABLE runs ADD COLUMN repo_id INTEGER")
+        conn.executescript("""
+        CREATE UNIQUE INDEX IF NOT EXISTS runs_repo_identity ON runs(repo_id,job,attempt);
+        CREATE TABLE IF NOT EXISTS github_sessions (
+            id TEXT PRIMARY KEY, credential BLOB, expires INTEGER);
+        CREATE TABLE IF NOT EXISTS ci_polls (
+            digest TEXT PRIMARY KEY, run TEXT, expires INTEGER);
+        """)
+        if LEGACY_REPO_ID:
+            conn.execute("UPDATE runs SET repo_id=? WHERE repo=? AND repo_id IS NULL", (LEGACY_REPO_ID, REPO))
         for row in conn.execute("SELECT id FROM runs WHERE status='running'").fetchall():
             event(conn, row["id"], "Interrupted worker, retrying")
         conn.execute("UPDATE runs SET status='queued', started=NULL WHERE status='running'")
@@ -76,6 +93,19 @@ def request(url, data=None, headers=None, timeout=12):
 
 
 def snapshot(run):
+    if token := run.get("github_token"):
+        root = f"{github.API}/repos/{run['repo']}"
+        headers = {"Authorization": f"Bearer {token}", "User-Agent": "FormalLabs/1.0"}
+        request(f"{root}/git/commits/{run['sha']}", headers=headers)
+        try:
+            body = request(f"{root}/contents/{FILE}?" + urlencode({"ref": run["sha"]}), headers=headers)
+        except HTTPError as error:
+            if error.code == 404:
+                return None
+            raise
+        if body.get("type") != "file" or body.get("encoding") != "base64" or body["size"] > 8192:
+            raise ValueError("Unsupported fixture")
+        return base64.b64decode(body["content"])
     if LOCAL:
         return Path(FILE).read_bytes()
     query = urlencode({"ref": run["sha"]})
@@ -134,6 +164,10 @@ def hold(method):
 
 def verify(run, emit):
     source = snapshot(run)
+    if source is None:
+        emit("No demo scheduling fixture at this commit")
+        return {"engine": "Demo verifier", "skipped": True, "flagged": False,
+                "summary": "No applicable verifier for this commit."}
     if len(source) > 8192:
         raise ValueError("Fixture exceeds limit")
     emit("Loaded local fixture" if LOCAL else "Fetched fixture at exact SHA through GitHub connector")
@@ -151,19 +185,26 @@ def process(run):
     try:
         if WORKER_URL:
             emit("Dispatching verification to Fly Sprite")
-            response = request(f"{WORKER_URL}/internal/verify", {"repo": run["repo"], "sha": run["sha"]},
+            payload = {"repo": run["repo"], "sha": run["sha"]}
+            if run["repo_id"] and github.ENABLED:
+                installation = github.installation(run["repo"], run["repo_id"])
+                payload["github_token"] = github.mint(installation, run["repo_id"])
+            response = request(f"{WORKER_URL}/internal/verify", payload,
                                {"Authorization": f"Bearer {WORKER_KEY}"}, timeout=50)
             for message in response["events"]:
                 emit(message)
             result = response["result"]
         else:
-            result = verify(run, emit)
-        emit("Demo check flagged a regression" if result["flagged"] else "Demo check passed")
+            result = verify(dict(run), emit)
+        if result.get("skipped"):
+            status = "skipped"
+        else:
+            emit("Demo check flagged a regression" if result["flagged"] else "Demo check passed")
     except Exception:
         status = "errored"
         result = {"engine": "Demo verifier", "summary": "Could not retrieve or verify the fixture. Check connector access and fixture format."}
         emit(result["summary"])
-    notification = notify(run) if status == "errored" or result["flagged"] else "Not needed"
+    notification = notify(run) if run["repo"] == REPO and run["repo_id"] in (None, LEGACY_REPO_ID) and (status == "errored" or result["flagged"]) else "Not needed"
     with db() as conn:
         conn.execute("UPDATE runs SET status=?, finished=?, result=?, notification=? WHERE id=?",
                      (status, now(), json.dumps(result), notification, run["id"]))
@@ -199,6 +240,9 @@ def table(headers, rows):
 
 
 class Handler(BaseHTTPRequestHandler):
+    def log_request(self, code="-", size="-"):
+        self.log_message("%s %s %s", self.command, urlsplit(self.path).path, code)
+
     def reply(self, status, body, kind="application/json", headers=None):
         payload = (json.dumps(body) if kind == "application/json" else body).encode()
         self.send_response(status)
@@ -249,16 +293,18 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                 key = self.key(conn)
                 if not key:
                     return self.reply(401, {"error": "Invalid CI key"})
-                run = conn.execute("SELECT * FROM runs WHERE id=? AND repo=?", (match[2], key["repo"])).fetchone()
+                run = conn.execute("SELECT * FROM runs WHERE id=? AND repo=? AND repo_id IS NULL", (match[2], key["repo"])).fetchone()
                 if not run:
                     return self.reply(404, {"error": "Run not found"})
                 return self.reply(200, {**dict(run), "result": json.loads(run["result"] or "null"),
                                         "url": f"{BASE}/runs/{run['id']}"})
+        if github.ENABLED and self.github_get(match):
+            return
         if not self.admin():
             return
         with db() as conn:
             if self.path == "/":
-                rows = conn.execute("SELECT * FROM runs ORDER BY rowid DESC LIMIT 100").fetchall()
+                rows = conn.execute("SELECT * FROM runs WHERE repo=? AND (repo_id IS NULL OR repo_id=?) ORDER BY rowid DESC LIMIT 100", (REPO, LEGACY_REPO_ID)).fetchall()
                 return self.dashboard("Runs", '<p>Verification activity across GitHub pushes.</p><section>' + table(
                     ["Repository / ref", "Commit", "Status", "Duration", "Engine"],
                     [(escape(f"{r['repo']} / {r['ref']}"), f'<a href="/runs/{r["id"]}">{r["sha"][:7]}</a>',
@@ -275,7 +321,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                       "" if r["revoked"] else f'<form method="post"><input type="hidden" name="csrf" value="{CSRF}"><button name="revoke" value="{r["id"]}">Revoke</button></form>')
                      for r in rows]) + "</section>")
             if match:
-                run = conn.execute("SELECT * FROM runs WHERE id=?", (match[2],)).fetchone()
+                run = conn.execute("SELECT * FROM runs WHERE id=? AND repo=? AND (repo_id IS NULL OR repo_id=?)", (match[2], REPO, LEGACY_REPO_ID)).fetchone()
                 if run:
                     events = conn.execute("SELECT * FROM events WHERE run=? ORDER BY id", (match[2],))
                     result = json.loads(run["result"] or "{}")
@@ -285,6 +331,158 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                         + f"<pre>{escape(json.dumps(result.get('evidence', []), indent=2))}</pre><p>Email: {escape(run['notification'])}</p>",
                         run["status"] in ("queued", "running"))
         self.reply(404, {"error": "Page not found"})
+
+    def redirect(self, url, cookie=None):
+        headers = {"Location": url}
+        if cookie:
+            headers["Set-Cookie"] = cookie
+        self.reply(303, {}, headers=headers)
+
+    def cookie(self, name):
+        cookies = SimpleCookie(self.headers.get("Cookie", ""))
+        return cookies[name].value if name in cookies else ""
+
+    def github_get(self, match):
+        import time
+        path = urlsplit(self.path)
+        if path.path == "/github/login":
+            state = secrets.token_urlsafe(32)
+            self.redirect(github.authorize_url(BASE, state),
+                          f"__Host-fl-state={state}; Max-Age=600; Path=/; Secure; HttpOnly; SameSite=Lax")
+            return True
+        if path.path == "/github/callback":
+            query = parse_qs(path.query)
+            state = self.cookie("__Host-fl-state")
+            if not state or not hmac.compare_digest(state, query.get("state", [""])[0]):
+                self.reply(400, {"error": "Invalid GitHub authorization state"})
+                return True
+            try:
+                credential = github.user_token(code=query["code"][0], redirect_uri=BASE + "/github/callback")
+                credential["access_token"]
+                credential["expires_at"] = int(time.time()) + credential.get("expires_in", 3600)
+                sid = secrets.token_urlsafe(32)
+                with db() as conn:
+                    conn.execute("DELETE FROM github_sessions WHERE expires <= ?", (int(time.time()),))
+                    conn.execute("INSERT INTO github_sessions VALUES (?,?,?)",
+                                 (digest(sid), github.cipher().encrypt(json.dumps(credential).encode()), int(time.time()) + 86400))
+                self.redirect("/", f"__Host-fl-session={sid}; Max-Age=86400; Path=/; Secure; HttpOnly; SameSite=Lax")
+            except Exception:
+                self.reply(502, {"error": "GitHub sign-in failed. Start again."})
+            return True
+        poll = re.fullmatch(r"/api/ci/runs/([a-f0-9]{24})", self.path)
+        if poll:
+            with db() as conn:
+                run = conn.execute("""SELECT r.status,r.result FROM ci_polls p JOIN runs r ON r.id=p.run
+                                      WHERE p.digest=? AND p.run=? AND p.expires>?""",
+                                   (digest(self.headers.get("Authorization", "").removeprefix("Bearer ")),
+                                    poll[1], int(time.time()))).fetchone()
+            if not run:
+                self.reply(404, {"error": "Run not found"})
+            else:
+                self.reply(200, {"status": run["status"], "flagged": json.loads(run["result"] or "{}").get("flagged", False)})
+            return True
+        if path.path != "/" and not (match and not match[1]):
+            return False
+        sid = digest(self.cookie("__Host-fl-session"))
+        with db() as conn:
+            session = conn.execute("SELECT credential FROM github_sessions WHERE id=? AND expires>?",
+                                   (sid, int(time.time()))).fetchone()
+        if not session:
+            if self.headers.get("Authorization", "").startswith("Basic "):
+                return False
+            if match:
+                self.redirect("/github/login")
+            else:
+                self.dashboard("Sign in", '<p><a href="/github/login">Sign in with GitHub</a></p>')
+            return True
+        try:
+            credential = json.loads(github.cipher().decrypt(session["credential"]))
+            if credential["expires_at"] <= time.time() + 30:
+                credential = github.user_token(grant_type="refresh_token", refresh_token=credential["refresh_token"])
+                credential["expires_at"] = int(time.time()) + credential["expires_in"]
+                with db() as conn:
+                    conn.execute("UPDATE github_sessions SET credential=? WHERE id=?",
+                                 (github.cipher().encrypt(json.dumps(credential).encode()), sid))
+            repos = github.repositories(credential["access_token"])
+        except Exception:
+            self.reply(503, {"error": "Could not verify GitHub access. Sign in again at /github/login."})
+            return True
+        with db() as conn:
+            if match:
+                run = conn.execute("SELECT * FROM runs WHERE id=?", (match[2],)).fetchone()
+                if not run or run["repo_id"] not in repos:
+                    self.reply(404, {"error": "Run not found"})
+                else:
+                    events = [(escape(e["time"]), escape(e["message"])) for e in
+                              conn.execute("SELECT * FROM events WHERE run=? ORDER BY id", (run["id"],))]
+                    result = json.loads(run["result"] or "{}")
+                    self.dashboard("Run Details", f"<p>{escape(repos[run['repo_id']])} / {run['sha'][:7]} / {run['status']}</p>"
+                                   + table(["Time", "Event"], events)
+                                   + f"<p>{escape(result.get('summary', 'Waiting for results'))}</p>"
+                                   + f"<pre>{escape(json.dumps(result.get('evidence', []), indent=2))}</pre>",
+                                   run["status"] in ("queued", "running"))
+                return True
+            selected = parse_qs(path.query).get("repo", [""])[0]
+            visible_repos = {repo_id for repo_id in repos if not selected or str(repo_id) == selected}
+            rows = conn.execute("SELECT * FROM runs ORDER BY rowid DESC")
+            visible = []
+            for row in rows:
+                if row["repo_id"] in visible_repos:
+                    visible.append(row)
+                    if len(visible) == 100:
+                        break
+        options = "".join(f'<option value="{repo_id}" {"selected" if str(repo_id) == selected else ""}>{escape(name)}</option>'
+                          for repo_id, name in repos.items())
+        snippet = f"""name: FormalLabs
+on: [push]
+jobs:
+  verify:
+    permissions:
+      id-token: write
+    uses: {github.PUBLISHER}@{github.RELEASE}"""
+        self.dashboard("Runs", f'<p><a href="https://github.com/apps/{escape(github.SLUG, quote=True)}/installations/new">Connect repositories</a></p>'
+                       + f'<form method="get"><label>Repository <select name="repo"><option value="">All connected repositories</option>{options}</select></label><button>Filter</button></form>'
+                       + f"<details><summary>Copy workflow to .github/workflows/formallabs.yml</summary><pre>{escape(snippet)}</pre></details>"
+                       + table(["Repository", "Commit", "Status"], [
+                           (escape(repos[row["repo_id"]]), f'<a href="/runs/{row["id"]}">{row["sha"][:7]}</a>', row["status"])
+                           for row in visible]),
+                       any(row["status"] in ("queued", "running") for row in visible))
+        return True
+
+    def oidc_submit(self):
+        import time
+        try:
+            identity = github.claims(self.headers.get("Authorization", "").removeprefix("Bearer "))
+            repo = identity["repository"].lower()
+            sha, ref = identity["sha"], identity["ref"]
+            repo_id, job, attempt = (int(identity[field]) for field in ("repository_id", "run_id", "run_attempt"))
+            if (not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", repo)
+                    or not re.fullmatch(r"[a-f0-9]{40}", sha) or sha == "0" * 40
+                    or not 0 < len(ref) <= 255
+                    or not all(0 < item < 2**63 for item in (repo_id, job, attempt))):
+                raise ValueError()
+        except Exception:
+            return self.reply(401, {"error": "Invalid workflow identity"})
+        try:
+            github.installation(repo, repo_id)
+        except Exception:
+            return self.reply(403, {"error": "Repository installation unavailable"})
+        token = secrets.token_urlsafe(32)
+        with db() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT id,sha,ref FROM runs WHERE repo_id=? AND job=? AND attempt=?",
+                               (repo_id, job, attempt)).fetchone()
+            if row and (row["sha"] != sha or row["ref"] != ref):
+                return self.reply(409, {"error": "Run metadata mismatch"})
+            run_id = row["id"] if row else secrets.token_hex(12)
+            if not row:
+                conn.execute("INSERT INTO runs(id,repo,repo_id,ref,sha,job,attempt,status,created) VALUES (?,?,?,?,?,?,?,'queued',?)",
+                             (run_id, repo, repo_id, ref, sha, job, attempt, now()))
+                event(conn, run_id, "Queued from GitHub Actions OIDC")
+            conn.execute("DELETE FROM ci_polls WHERE expires <= ?", (int(time.time()),))
+            conn.execute("INSERT INTO ci_polls VALUES (?,?,?)", (digest(token), run_id, int(time.time()) + 600))
+        WAKE.set()
+        self.reply(200 if row else 202, {"id": run_id, "poll_token": token})
 
     def do_POST(self):
         try:
@@ -302,7 +500,9 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                 return self.reply(401, {"error": "Invalid worker key"})
             try:
                 data = json.loads(raw)
-                if data["repo"] != REPO or not re.fullmatch(r"[a-f0-9]{40}", data["sha"]):
+                if (not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", data["repo"])
+                        or not re.fullmatch(r"[a-f0-9]{40}", data["sha"])
+                        or (data["repo"] != REPO and not data.get("github_token"))):
                     raise ValueError()
             except (TypeError, ValueError, KeyError):
                 return self.reply(400, {"error": "Invalid verification metadata"})
@@ -312,6 +512,8 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             except Exception:
                 return self.reply(502, {"error": "Sprite could not retrieve or verify the fixture"})
             return self.reply(200, {"result": result, "events": events})
+        if github.ENABLED and self.path == "/api/ci/runs":
+            return self.oidc_submit()
         if self.path == "/keys":
             if not self.admin():
                 return
@@ -351,8 +553,8 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             if inserted:
                 event(conn, run, "Queued from GitHub Actions")
             else:
-                row = conn.execute("SELECT id, sha, ref FROM runs WHERE repo=? AND job=? AND attempt=?", (repo, job, attempt)).fetchone()
-                if row["sha"] != sha or row["ref"] != ref:
+                row = conn.execute("SELECT id, sha, ref FROM runs WHERE repo=? AND job=? AND attempt=? AND repo_id IS NULL", (repo, job, attempt)).fetchone()
+                if not row or row["sha"] != sha or row["ref"] != ref:
                     return self.reply(409, {"error": "GitHub run already registered with different metadata"})
                 run = row["id"]
         WAKE.set()

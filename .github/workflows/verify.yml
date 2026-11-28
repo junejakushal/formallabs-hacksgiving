@@ -1,0 +1,47 @@
+name: FormalLabs reusable verification
+on: workflow_call
+jobs:
+  verify:
+    if: ${{ github.event_name == 'push' && !github.event.deleted }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      id-token: write
+      contents: none
+    steps:
+      - name: Submit and monitor verification
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, os, re, time
+          from urllib.request import Request, urlopen
+          base = "https://formallabs-juneja.fly.dev"
+          def call(url, token, payload=None):
+              req = Request(url, data=payload, headers={"Authorization": "Bearer " + token,
+                                                        "Content-Type": "application/json"})
+              with urlopen(req, timeout=20) as response:
+                  return json.load(response)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+              summary.write("## FormalLabs · Demo verifier\n\n")
+              try:
+                  oidc = call(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=formallabs-ci",
+                              os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])["value"]
+                  submitted = call(base + "/api/ci/runs", oidc, b"{}")
+                  run = submitted["id"]
+                  if not re.fullmatch(r"[a-f0-9]{24}", run):
+                      raise ValueError("Invalid run ID")
+                  summary.write(f"[Open dashboard run]({base}/runs/{run})\n\n")
+                  deadline = time.monotonic() + 180
+                  while time.monotonic() < deadline:
+                      status = call(base + "/api/ci/runs/" + run, submitted["poll_token"])
+                      if status["status"] in ("completed", "skipped", "errored"):
+                          verdict = {"skipped":"Skipped · No applicable verifier", "errored":"Runner error",
+                                     "completed":"Flagged a demo regression" if status["flagged"] else "Demo check passed"}
+                          summary.write(verdict[status["status"]] + "\n")
+                          break
+                      time.sleep(3)
+                  else:
+                      summary.write("Polling timed out. Check the dashboard for the latest status.\n")
+              except Exception:
+                  summary.write("FormalLabs could not submit or poll this run. Check the GitHub App installation.\n")
+          PY
