@@ -257,6 +257,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def dashboard(self, title, body, refresh=False):
         meta = '<meta http-equiv="refresh" content="3">' if refresh else ""
+        if getattr(self, "github_signed_in", False):
+            navigation = '<form method="post" action="/github/logout"><button>Sign out</button></form>'
+        elif github.ENABLED:
+            navigation = '<a href="/github/login">Sign in with GitHub</a>'
+        else:
+            navigation = '<a href="/keys">API Keys</a>'
         self.reply(200, f"""<!doctype html><html lang="en"><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">{meta}
 <title>{title} · FormalLabs</title><style>
@@ -267,7 +273,7 @@ h1{{font-size:clamp(32px,6vw,48px);margin:0 0 12px}}p,th{{color:#afc4bb}}
 table{{width:100%;border-collapse:collapse;background:#13241e}}th,td{{padding:16px;text-align:left;border-bottom:1px solid #294039}}
 section{{overflow:auto;margin:24px 0}}pre{{white-space:pre-wrap;background:#13241e;padding:20px}}
 button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{background:#77ebad;color:#0b1714;border:0}}
-</style><header><strong>FORMALLABS</strong><a href="/">Runs</a><a href="/keys">API Keys</a></header>
+</style><header><strong>FORMALLABS</strong><a href="/">Runs</a>{navigation}</header>
 <main><h1>{title}</h1>{body}</main></html>""", "text/html")
 
     def admin(self):
@@ -303,7 +309,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
         if not self.admin():
             return
         with db() as conn:
-            if self.path == "/":
+            if self.path in ("/", "/operator"):
                 rows = conn.execute("SELECT * FROM runs WHERE repo=? AND (repo_id IS NULL OR repo_id=?) ORDER BY rowid DESC LIMIT 100", (REPO, LEGACY_REPO_ID)).fetchall()
                 return self.dashboard("Runs", '<p>Verification activity across GitHub pushes.</p><section>' + table(
                     ["Repository / ref", "Commit", "Status", "Duration", "Engine"],
@@ -388,8 +394,6 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             session = conn.execute("SELECT credential FROM github_sessions WHERE id=? AND expires>?",
                                    (sid, int(time.time()))).fetchone()
         if not session:
-            if self.headers.get("Authorization", "").startswith("Basic "):
-                return False
             if match:
                 self.redirect("/github/login")
             else:
@@ -407,6 +411,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
         except Exception:
             self.reply(503, {"error": "Could not verify GitHub access. Sign in again at /github/login."})
             return True
+        self.github_signed_in = True
         with db() as conn:
             if match:
                 run = conn.execute("SELECT * FROM runs WHERE id=?", (match[2],)).fetchone()
@@ -485,6 +490,13 @@ jobs:
         self.reply(200 if row else 202, {"id": run_id, "poll_token": token})
 
     def do_POST(self):
+        if github.ENABLED and not WORKER_ONLY and self.path == "/github/logout":
+            if self.headers.get("Origin") != BASE:
+                return self.reply(403, {"error": "Invalid sign-out origin"})
+            with db() as conn:
+                conn.execute("DELETE FROM github_sessions WHERE id=?",
+                             (digest(self.cookie("__Host-fl-session")),))
+            return self.redirect("/", "__Host-fl-session=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax")
         try:
             length = int(self.headers.get("Content-Length", "0"))
             if not 0 < length <= 8192:
