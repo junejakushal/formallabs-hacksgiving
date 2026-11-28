@@ -21,7 +21,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 import github_access as github
-from verifier import DemoVerifier
+from verifier import DemoVerifier, FormaVerifier
 
 REPO = os.getenv("FORMALLABS_REPO", "demo/formallabs-hacksgiving").lower()
 DB = os.getenv("FORMALLABS_DB", "runs.sqlite")
@@ -37,6 +37,11 @@ WAKE = threading.Event()
 CSRF = secrets.token_urlsafe(32)
 FILE = "demo/schedule.json"
 VERIFIER = DemoVerifier()
+FORMA_ROOT = os.getenv("FORMALLABS_FORMA_ROOT")
+FORMA_REVISION = os.getenv("FORMALLABS_FORMA_REVISION", "")
+FORMA_REPO = os.getenv("FORMALLABS_FORMA_REPO")
+VIR = ".formallabs/vir.json"
+VIR_LIMIT = 256 * 1024
 
 
 @contextmanager
@@ -82,36 +87,36 @@ def init():
         conn.execute("UPDATE runs SET status='queued', started=NULL WHERE status='running'")
 
 
-def request(url, data=None, headers=None, timeout=12):
+def request(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024):
     payload = json.dumps(data).encode() if data is not None else None
     req = Request(url, data=payload, headers={"Content-Type": "application/json", **(headers or {})})
     with urlopen(req, timeout=timeout) as response:
-        body = response.read(128 * 1024 + 1)
-    if len(body) > 128 * 1024:
+        body = response.read(max_bytes + 1)
+    if len(body) > max_bytes:
         raise ValueError("API response exceeds limit")
     return json.loads(body)
 
 
-def snapshot(run):
+def snapshot(run, path=FILE, limit=8192):
     if token := run.get("github_token"):
         root = f"{github.API}/repos/{run['repo']}"
         headers = {"Authorization": f"Bearer {token}", "User-Agent": "FormalLabs/1.0"}
         request(f"{root}/git/commits/{run['sha']}", headers=headers)
         try:
-            body = request(f"{root}/contents/{FILE}?" + urlencode({"ref": run["sha"]}), headers=headers)
+            body = request(f"{root}/contents/{path}?" + urlencode({"ref": run["sha"]}), headers=headers, max_bytes=2 * limit + 8192)
         except HTTPError as error:
             if error.code == 404:
                 return None
             raise
-        if body.get("type") != "file" or body.get("encoding") != "base64" or body["size"] > 8192:
+        if body.get("type") != "file" or body.get("encoding") != "base64" or body["size"] > limit:
             raise ValueError("Unsupported fixture")
         return base64.b64decode(body["content"])
     if LOCAL:
-        return Path(FILE).read_bytes()
+        return Path(path).read_bytes() if Path(path).exists() else None
     query = urlencode({"ref": run["sha"]})
-    body = request(f"{GATEWAY}/repos/{run['repo']}/contents/{FILE}?{query}",
+    body = request(f"{GATEWAY}/repos/{run['repo']}/contents/{path}?{query}",
                    headers={"Accept": "application/vnd.github+json"})
-    if body.get("type") != "file" or body.get("encoding") != "base64" or body["size"] > 8192:
+    if body.get("type") != "file" or body.get("encoding") != "base64" or body["size"] > limit:
         raise ValueError("Unsupported fixture")
     return base64.b64decode(body["content"])
 
@@ -163,6 +168,16 @@ def hold(method):
 
 
 def verify(run, emit):
+    if FORMA_ROOT and (not FORMA_REPO or run["repo"] == FORMA_REPO) and (LOCAL or run.get("github_token")):
+        try:
+            artifact = snapshot(run, VIR, VIR_LIMIT)
+        except ValueError:
+            artifact = b""
+        if artifact is not None:
+            if not artifact or len(artifact) > VIR_LIMIT:
+                return {"engine": "Forma SMT", "revision": FORMA_REVISION, "flagged": False,
+                        "input_error": True, "summary": "The VIR artifact is malformed or exceeds 256 KiB."}
+            return FormaVerifier(FORMA_ROOT, FORMA_REVISION).verify(run, {VIR: artifact}, emit)
     source = snapshot(run)
     if source is None:
         emit("No demo scheduling fixture at this commit")
@@ -196,7 +211,13 @@ def process(run):
             result = response["result"]
         else:
             result = verify(dict(run), emit)
-        if result.get("skipped"):
+        if result.get("input_error"):
+            status = "errored"
+            emit(result["summary"])
+        elif result.get("verdict"):
+            status = "inconclusive" if result["verdict"] == "Inconclusive" else "completed"
+            emit(f"Forma SMT: {result['verdict']}")
+        elif result.get("skipped"):
             status = "skipped"
         else:
             emit("Demo check flagged a regression" if result["flagged"] else "Demo check passed")
@@ -314,7 +335,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                 return self.dashboard("Runs", '<p>Verification activity across GitHub pushes.</p><section>' + table(
                     ["Repository / ref", "Commit", "Status", "Duration", "Engine"],
                     [(escape(f"{r['repo']} / {r['ref']}"), f'<a href="/runs/{r["id"]}">{r["sha"][:7]}</a>',
-                      escape(r["status"]), duration(r), "Demo verifier") for r in rows]) +
+                      escape(r["status"]), duration(r), escape(json.loads(r["result"] or "{}").get("engine", "Pending"))) for r in rows]) +
                     "</section>" + ("" if rows else "<p>No runs yet.</p>"),
                     any(r["status"] in ("queued", "running") for r in rows))
             if self.path == "/keys":
@@ -365,7 +386,8 @@ jobs:
 <li><strong>Commit and push.</strong> Open the FormalLabs job summary in GitHub Actions and follow its dashboard link.</li>
 </ol>
 <pre><code>{escape(snippet)}</code></pre>
-<p>The demo verifier checks <code>demo/schedule.json</code> when present. Other commits show <strong>Skipped</strong>. Results are advisory.</p>"""
+<p>Where Forma is enabled, submit a VIR JSON artifact at <code>.formallabs/vir.json</code> (up to 256 KiB). <strong>Proved</strong> covers only the obligations analyzed from that artifact. <strong>Flagged</strong> means a check failed, and <strong>Inconclusive</strong> means the solver could not establish a result.</p>
+<p>If no VIR is present, the demo verifier checks <code>demo/schedule.json</code> when present. Other commits show <strong>Skipped</strong>. Results are advisory.</p>"""
 
     def github_get(self, match):
         import time
@@ -407,7 +429,7 @@ jobs:
             if not run:
                 self.reply(404, {"error": "Run not found"})
             else:
-                self.reply(200, {"status": run["status"], "flagged": json.loads(run["result"] or "{}").get("flagged", False)})
+                self.reply(200, {"status": run["status"], **{key: value for key, value in json.loads(run["result"] or "{}").items() if key in ("flagged", "verdict", "engine")}})
             return True
         if path.path != "/" and not (match and not match[1]):
             return False
@@ -445,6 +467,7 @@ jobs:
                     result = json.loads(run["result"] or "{}")
                     self.dashboard("Run Details", f"<p>{escape(repos[run['repo_id']])} / {run['sha'][:7]} / {run['status']}</p>"
                                    + table(["Time", "Event"], events)
+                                   + f"<p>{escape(result.get('engine', 'Pending'))} {escape(result.get('revision', ''))} · {escape(result.get('verdict', run['status']))}</p>"
                                    + f"<p>{escape(result.get('summary', 'Waiting for results'))}</p>"
                                    + f"<pre>{escape(json.dumps(result.get('evidence', []), indent=2))}</pre>",
                                    run["status"] in ("queued", "running"))

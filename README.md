@@ -41,3 +41,9 @@ Show a push, the advisory GitHub result, and the linked dashboard run. Switch th
 4. Pilot with a second GitHub account and both a public and a private repository. Verify direct run URLs are inaccessible to accounts without repository access. A missing scheduling fixture produces a skipped run. Customer repositories do not send email.
 
 The GitHub App credentials and encrypted browser sessions live on the Fly Machine. The Sprite receives a fresh token for the individual repository when it executes a run. Keep the previously configured GitHub connector for legacy demo traffic during cutover.
+
+## Forma proof pilot
+
+The Sprite can read a checked-in VIR JSON artifact at `.formallabs/vir.json` from the exact pushed commit. The artifact limit is 256 KiB and the solver deadline is 25 seconds. Forma checks the obligations represented by the supplied artifact. Review the artifact's provenance before relying on a proof. The scheduling fixture remains available as a fallback.
+
+Mount the private, revision-pinned proof runtime on the Sprite and set `FORMALLABS_FORMA_ROOT` and `FORMALLABS_FORMA_REVISION`. Set `FORMALLABS_FORMA_REPO` to a single repository for the pilot. Remove the root setting to disable the Forma phase. The public checkout does not contain the engine. Set `FORMALLABS_PREVIOUS_WORKFLOW_SHA` on the Fly Machine during a reusable workflow pin transition.

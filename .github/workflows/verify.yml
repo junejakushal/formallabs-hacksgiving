@@ -22,7 +22,7 @@ jobs:
               with urlopen(req, timeout=20) as response:
                   return json.load(response)
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
-              summary.write("## FormalLabs · Demo verifier\n\n")
+              summary.write("## FormalLabs verification\n\n")
               try:
                   oidc = call(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"] + "&audience=formallabs-ci",
                               os.environ["ACTIONS_ID_TOKEN_REQUEST_TOKEN"])["value"]
@@ -34,10 +34,10 @@ jobs:
                   deadline = time.monotonic() + 180
                   while time.monotonic() < deadline:
                       status = call(base + "/api/ci/runs/" + run, submitted["poll_token"])
-                      if status["status"] in ("completed", "skipped", "errored"):
-                          verdict = {"skipped":"Skipped · No applicable verifier", "errored":"Runner error",
+                      if status["status"] in ("completed", "skipped", "errored", "inconclusive"):
+                          verdict = {"skipped":"Skipped · No applicable verifier", "errored":"Runner error", "inconclusive":"Inconclusive",
                                      "completed":"Flagged a demo regression" if status["flagged"] else "Demo check passed"}
-                          summary.write(verdict[status["status"]] + "\n")
+                          summary.write((status.get("verdict") or verdict[status["status"]]) + "\n")
                           break
                       time.sleep(3)
                   else:
