@@ -1,5 +1,10 @@
 name: FormalLabs reusable verification
-on: workflow_call
+on:
+  workflow_call:
+    inputs:
+      fail_on_flagged:
+        type: boolean
+        default: false
 jobs:
   verify:
     if: ${{ github.event_name == 'push' && !github.event.deleted }}
@@ -10,6 +15,8 @@ jobs:
       contents: none
     steps:
       - name: Submit and monitor verification
+        env:
+          FAIL_ON_FLAGGED: ${{ inputs.fail_on_flagged }}
         shell: bash
         run: |
           python3 - <<'PY'
@@ -36,8 +43,10 @@ jobs:
                       status = call(base + "/api/ci/runs/" + run, submitted["poll_token"])
                       if status["status"] in ("completed", "skipped", "errored", "inconclusive"):
                           verdict = {"skipped":"Skipped · No applicable verifier", "errored":"Runner error", "inconclusive":"Inconclusive",
-                                     "completed":"Flagged a demo regression" if status["flagged"] else "Demo check passed"}
+                                     "completed":"Flagged" if status.get("flagged") else "Completed"}
                           summary.write((status.get("verdict") or verdict[status["status"]]) + "\n")
+                          if status.get("verdict") == "Flagged" and os.environ["FAIL_ON_FLAGGED"] == "true":
+                              raise SystemExit(1)
                           break
                       time.sleep(3)
                   else:

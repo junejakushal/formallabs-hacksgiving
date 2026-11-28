@@ -21,7 +21,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 import github_access as github
-from verifier import DemoVerifier, FormaVerifier
+from verifier import FormaVerifier
 
 REPO = os.getenv("FORMALLABS_REPO", "demo/formallabs-hacksgiving").lower()
 DB = os.getenv("FORMALLABS_DB", "runs.sqlite")
@@ -35,11 +35,10 @@ WORKER_KEY = os.getenv("FORMALLABS_WORKER_KEY", "")
 LOCAL = os.getenv("FORMALLABS_LOCAL_FIXTURE") == "1"
 WAKE = threading.Event()
 CSRF = secrets.token_urlsafe(32)
-FILE = "demo/schedule.json"
-VERIFIER = DemoVerifier()
 FORMA_ROOT = os.getenv("FORMALLABS_FORMA_ROOT")
 FORMA_REVISION = os.getenv("FORMALLABS_FORMA_REVISION", "")
-FORMA_REPO = os.getenv("FORMALLABS_FORMA_REPO")
+FORMA_REPO_ID = int(os.getenv("FORMALLABS_FORMA_REPO_ID", "0"))
+ALERT_REPO_ID = int(os.getenv("FORMALLABS_ALERT_REPO_ID", "0"))
 VIR = ".formallabs/vir.json"
 VIR_LIMIT = 256 * 1024
 
@@ -97,7 +96,7 @@ def request(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024):
     return json.loads(body)
 
 
-def snapshot(run, path=FILE, limit=8192):
+def snapshot(run, path, limit):
     if token := run.get("github_token"):
         root = f"{github.API}/repos/{run['repo']}"
         headers = {"Authorization": f"Bearer {token}", "User-Agent": "FormalLabs/1.0"}
@@ -113,32 +112,7 @@ def snapshot(run, path=FILE, limit=8192):
         return base64.b64decode(body["content"])
     if LOCAL:
         return Path(path).read_bytes() if Path(path).exists() else None
-    query = urlencode({"ref": run["sha"]})
-    body = request(f"{GATEWAY}/repos/{run['repo']}/contents/{path}?{query}",
-                   headers={"Accept": "application/vnd.github+json"})
-    if body.get("type") != "file" or body.get("encoding") != "base64" or body["size"] > limit:
-        raise ValueError("Unsupported fixture")
-    return base64.b64decode(body["content"])
-
-
-def summarize(result):
-    fallback = f"{result['check']} checked {result['cases']} cases and found {len(result['evidence'])} ordering violations."
-    if not (key := os.getenv("ANTHROPIC_API_KEY")):
-        return fallback
-    try:
-        headers = {"Authorization": f"Bearer {key}", "anthropic-version": "2026-10-21"}
-        if workspace := os.getenv("ANTHROPIC_WORKSPACE_ID"):
-            headers["anthropic-workspace-id"] = workspace
-        body = request("https://api.anthropic.com/v1/messages",
-                       {"model": os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5"),
-                        "messages": [{"role": "user", "content": "Summarize this synthetic check in one sentence: " + fallback}],
-                        "max_tokens": 120},
-                       headers)
-        summary = " ".join(block["text"].strip() for block in body["content"]
-                           if block["type"] == "text").strip()
-        return summary or fallback
-    except Exception:
-        return fallback
+    raise ValueError("Repository credentials are required")
 
 
 def notify(run):
@@ -151,7 +125,7 @@ def notify(run):
                  "text": f"Run {run['id']} for {run['repo']} needs attention.\n{BASE}/runs/{run['id']}"},
                 {"Authorization": f"Bearer {key}", "Idempotency-Key": f"formallabs/{run['id']}",
                  "User-Agent": "FormalLabs/1.0"})
-        return "Sent"
+        return "Accepted by Resend"
     except Exception:
         return "Delivery failed"
 
@@ -168,27 +142,21 @@ def hold(method):
 
 
 def verify(run, emit):
-    if FORMA_ROOT and (not FORMA_REPO or run["repo"] == FORMA_REPO) and (LOCAL or run.get("github_token")):
-        try:
-            artifact = snapshot(run, VIR, VIR_LIMIT)
-        except ValueError:
-            artifact = b""
-        if artifact is not None:
-            if not artifact or len(artifact) > VIR_LIMIT:
-                return {"engine": "Forma SMT", "revision": FORMA_REVISION, "flagged": False,
-                        "input_error": True, "summary": "The VIR artifact is malformed or exceeds 256 KiB."}
-            return FormaVerifier(FORMA_ROOT, FORMA_REVISION).verify(run, {VIR: artifact}, emit)
-    source = snapshot(run)
-    if source is None:
-        emit("No demo scheduling fixture at this commit")
-        return {"engine": "Demo verifier", "skipped": True, "flagged": False,
-                "summary": "No applicable verifier for this commit."}
-    if len(source) > 8192:
-        raise ValueError("Fixture exceeds limit")
-    emit("Loaded local fixture" if LOCAL else "Fetched fixture at exact SHA through GitHub connector")
-    result = VERIFIER.verify(dict(run), {FILE: source}, emit)
-    result["summary"] = summarize(result)
-    return result
+    if not FORMA_ROOT or (FORMA_REPO_ID and not LOCAL and run.get("repo_id") != FORMA_REPO_ID):
+        return {"engine": "Forma SMT", "skipped": True, "flagged": False,
+                "summary": "Forma is not enabled for this repository."}
+    try:
+        artifact = snapshot(run, VIR, VIR_LIMIT)
+    except ValueError:
+        artifact = b""
+    if artifact is None:
+        emit("No VIR artifact at this commit")
+        return {"engine": "Forma SMT", "skipped": True, "flagged": False,
+                "summary": "No .formallabs/vir.json artifact at this commit."}
+    if not artifact or len(artifact) > VIR_LIMIT:
+        return {"engine": "Forma SMT", "revision": FORMA_REVISION, "flagged": False,
+                "input_error": True, "summary": "The VIR artifact is malformed or exceeds 256 KiB."}
+    return FormaVerifier(FORMA_ROOT, FORMA_REVISION).verify(run, {VIR: artifact}, emit)
 
 
 def process(run):
@@ -200,7 +168,7 @@ def process(run):
     try:
         if WORKER_URL:
             emit("Dispatching verification to Fly Sprite")
-            payload = {"repo": run["repo"], "sha": run["sha"]}
+            payload = {"repo": run["repo"], "repo_id": run["repo_id"], "sha": run["sha"]}
             if run["repo_id"] and github.ENABLED:
                 installation = github.installation(run["repo"], run["repo_id"])
                 payload["github_token"] = github.mint(installation, run["repo_id"])
@@ -219,13 +187,12 @@ def process(run):
             emit(f"Forma SMT: {result['verdict']}")
         elif result.get("skipped"):
             status = "skipped"
-        else:
-            emit("Demo check flagged a regression" if result["flagged"] else "Demo check passed")
     except Exception:
         status = "errored"
-        result = {"engine": "Demo verifier", "summary": "Could not retrieve or verify the fixture. Check connector access and fixture format."}
+        result = {"engine": "Forma SMT", "summary": "Could not retrieve or verify the VIR artifact."}
         emit(result["summary"])
-    notification = notify(run) if run["repo"] == REPO and run["repo_id"] in (None, LEGACY_REPO_ID) and (status == "errored" or result["flagged"]) else "Not needed"
+    should_notify = ALERT_REPO_ID and run["repo_id"] == ALERT_REPO_ID and result.get("verdict") == "Flagged"
+    notification = notify(run) if should_notify else "Not needed"
     with db() as conn:
         conn.execute("UPDATE runs SET status=?, finished=?, result=?, notification=? WHERE id=?",
                      (status, now(), json.dumps(result), notification, run["id"]))
@@ -352,7 +319,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                 if run:
                     events = conn.execute("SELECT * FROM events WHERE run=? ORDER BY id", (match[2],))
                     result = json.loads(run["result"] or "{}")
-                    return self.dashboard("Run Details", f"<p>{escape(run['ref'])} / {run['sha'][:7]} / {run['status']} / Demo verifier</p>"
+                    return self.dashboard("Run Details", f"<p>{escape(run['ref'])} / {run['sha'][:7]} / {run['status']}</p>"
                         "<section>" + table(["Time (UTC)", "Event"], [(escape(e["time"]), escape(e["message"])) for e in events])
                         + f"</section><h2>Check evidence</h2><p>{escape(result.get('summary', 'Waiting for results'))}</p>"
                         + f"<pre>{escape(json.dumps(result.get('evidence', []), indent=2))}</pre><p>Email: {escape(run['notification'])}</p>",
@@ -386,8 +353,8 @@ jobs:
 <li><strong>Commit and push.</strong> Open the FormalLabs job summary in GitHub Actions and follow its dashboard link.</li>
 </ol>
 <pre><code>{escape(snippet)}</code></pre>
-<p>Where Forma is enabled, submit a VIR JSON artifact at <code>.formallabs/vir.json</code> (up to 256 KiB). <strong>Proved</strong> covers only the obligations analyzed from that artifact. <strong>Flagged</strong> means a check failed, and <strong>Inconclusive</strong> means the solver could not establish a result.</p>
-<p>If no VIR is present, the demo verifier checks <code>demo/schedule.json</code> when present. Other commits show <strong>Skipped</strong>. Results are advisory.</p>"""
+<p>Submit a VIR JSON artifact at <code>.formallabs/vir.json</code> (up to 256 KiB). <strong>Proved</strong> covers only the obligations analyzed from that artifact. <strong>Flagged</strong> means a check failed, and <strong>Inconclusive</strong> means the solver could not establish a result.</p>
+<p>Commits without VIR show <strong>Skipped</strong>. Results are advisory by default. Set <code>fail_on_flagged: true</code> under the reusable job’s <code>with</code> to fail on a flagged result.</p>"""
 
     def github_get(self, match):
         import time

@@ -14,7 +14,7 @@ PUBLISHER = "junejakushal/formallabs-hacksgiving/.github/workflows/verify.yml"
 CLIENT = os.getenv("GITHUB_APP_CLIENT_ID", "")
 SLUG = os.getenv("GITHUB_APP_SLUG", "")
 RELEASE = os.getenv("FORMALLABS_WORKFLOW_SHA", "")
-PREVIOUS_RELEASE = os.getenv("FORMALLABS_PREVIOUS_WORKFLOW_SHA", "")
+PREVIOUS_RELEASES = os.getenv("FORMALLABS_PREVIOUS_WORKFLOW_SHA", "").split(",")
 ENABLED = bool(CLIENT)
 
 
@@ -97,7 +97,7 @@ def claims(token):
     ref = identity["job_workflow_ref"]
     workflow_sha = identity["job_workflow_sha"]
     if (not re.fullmatch(r"[a-f0-9]{40}", workflow_sha)
-            or workflow_sha not in (RELEASE, PREVIOUS_RELEASE) or ref != f"{PUBLISHER}@{workflow_sha}"
+            or workflow_sha not in (RELEASE, *PREVIOUS_RELEASES) or ref != f"{PUBLISHER}@{workflow_sha}"
             or identity["event_name"] != "push"):
         raise ValueError("Unapproved workflow")
     return identity

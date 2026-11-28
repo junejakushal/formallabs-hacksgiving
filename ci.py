@@ -32,12 +32,12 @@ def main():
         raise ValueError("Invalid run identifier")
     link = f"[Open dashboard run]({base}/runs/{run_id})"
     with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
-        summary.write(f"## FormalLabs · Demo verifier\n\n{link}\n\n")
+        summary.write(f"## FormalLabs verification\n\n{link}\n\n")
         deadline = time.monotonic() + 180
         while time.monotonic() < deadline:
             status = call(f"/api/runs/{run_id}")
             if status["status"] == "completed":
-                verdict = "Flagged a demo regression" if status["result"]["flagged"] else "Demo check passed"
+                verdict = status["result"].get("verdict", "Completed")
                 summary.write(f"{verdict}.\n")
                 return
             if status["status"] == "errored":
