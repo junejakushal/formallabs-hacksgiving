@@ -111,7 +111,8 @@ def notify(run):
         request("https://api.resend.com/emails",
                 {"from": sender, "to": [recipient], "subject": "FormalLabs run needs attention",
                  "text": f"Run {run['id']} for {run['repo']} needs attention.\n{BASE}/runs/{run['id']}"},
-                {"Authorization": f"Bearer {key}", "Idempotency-Key": f"formallabs/{run['id']}"})
+                {"Authorization": f"Bearer {key}", "Idempotency-Key": f"formallabs/{run['id']}",
+                 "User-Agent": "FormalLabs/1.0"})
         return "Sent"
     except Exception:
         return "Delivery failed"
