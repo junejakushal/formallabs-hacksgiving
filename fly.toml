@@ -1,0 +1,28 @@
+app = "formallabs-juneja"
+primary_region = "sin"
+
+[env]
+  FORMALLABS_BIND = "0.0.0.0"
+  FORMALLABS_DB = "/data/runs.sqlite"
+  FORMALLABS_REPO = "junejakushal/formallabs-hacksgiving"
+  FORMALLABS_URL = "https://formallabs-juneja.fly.dev"
+  FORMALLABS_WORKER_URL = "https://formallabs-bhq6f.sprites.app"
+
+[http_service]
+  internal_port = 8080
+  force_https = true
+  auto_stop_machines = "off"
+
+[[http_service.checks]]
+  method = "GET"
+  path = "/health"
+  interval = "15s"
+  timeout = "5s"
+
+[[mounts]]
+  source = "formallabs_data"
+  destination = "/data"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "256mb"

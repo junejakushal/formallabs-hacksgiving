@@ -23,6 +23,9 @@ DB = os.getenv("FORMALLABS_DB", "runs.sqlite")
 BASE = os.getenv("FORMALLABS_URL", "http://localhost:8080").rstrip("/")
 ADMIN = os.getenv("FORMALLABS_ADMIN_PASSWORD", "")
 GATEWAY = os.getenv("GITHUB_CONNECTOR_URL", "https://api.sprites.dev/v1/gateway/github").rstrip("/")
+WORKER_ONLY = os.getenv("FORMALLABS_WORKER_ONLY") == "1"
+WORKER_URL = os.getenv("FORMALLABS_WORKER_URL", "").rstrip("/")
+WORKER_KEY = os.getenv("FORMALLABS_WORKER_KEY", "")
 LOCAL = os.getenv("FORMALLABS_LOCAL_FIXTURE") == "1"
 WAKE = threading.Event()
 CSRF = secrets.token_urlsafe(32)
@@ -62,10 +65,10 @@ def init():
         conn.execute("UPDATE runs SET status='queued', started=NULL WHERE status='running'")
 
 
-def request(url, data=None, headers=None):
+def request(url, data=None, headers=None, timeout=12):
     payload = json.dumps(data).encode() if data is not None else None
     req = Request(url, data=payload, headers={"Content-Type": "application/json", **(headers or {})})
-    with urlopen(req, timeout=12) as response:
+    with urlopen(req, timeout=timeout) as response:
         body = response.read(128 * 1024 + 1)
     if len(body) > 128 * 1024:
         raise ValueError("API response exceeds limit")
@@ -129,6 +132,16 @@ def hold(method):
         subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
+def verify(run, emit):
+    source = snapshot(run)
+    if len(source) > 8192:
+        raise ValueError("Fixture exceeds limit")
+    emit("Loaded local fixture" if LOCAL else "Fetched fixture at exact SHA through GitHub connector")
+    result = VERIFIER.verify(dict(run), {FILE: source}, emit)
+    result["summary"] = summarize(result)
+    return result
+
+
 def process(run):
     def emit(message):
         with db() as conn:
@@ -136,12 +149,15 @@ def process(run):
 
     status = "completed"
     try:
-        source = snapshot(run)
-        if len(source) > 8192:
-            raise ValueError("Fixture exceeds limit")
-        emit("Loaded local fixture" if LOCAL else "Fetched fixture at exact SHA through GitHub connector")
-        result = VERIFIER.verify(dict(run), {FILE: source}, emit)
-        result["summary"] = summarize(result)
+        if WORKER_URL:
+            emit("Dispatching verification to Fly Sprite")
+            response = request(f"{WORKER_URL}/internal/verify", {"repo": run["repo"], "sha": run["sha"]},
+                               {"Authorization": f"Bearer {WORKER_KEY}"}, timeout=50)
+            for message in response["events"]:
+                emit(message)
+            result = response["result"]
+        else:
+            result = verify(run, emit)
         emit("Demo check flagged a regression" if result["flagged"] else "Demo check passed")
     except Exception:
         status = "errored"
@@ -225,6 +241,8 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
     def do_GET(self):
         if self.path == "/health":
             return self.reply(200, {"ok": True})
+        if WORKER_ONLY:
+            return self.reply(404, {"error": "Page not found"})
         match = re.fullmatch(r"(/api)?/runs/([a-f0-9]{24})", self.path)
         if match and match[1]:
             with db() as conn:
@@ -276,6 +294,24 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             raw = self.rfile.read(length).decode()
         except ValueError:
             return self.reply(400, {"error": "Invalid request body"})
+        if WORKER_ONLY:
+            if self.path != "/internal/verify":
+                return self.reply(404, {"error": "Unknown endpoint"})
+            authorization = self.headers.get("Authorization", "").encode()
+            if not hmac.compare_digest(authorization, f"Bearer {WORKER_KEY}".encode()):
+                return self.reply(401, {"error": "Invalid worker key"})
+            try:
+                data = json.loads(raw)
+                if data["repo"] != REPO or not re.fullmatch(r"[a-f0-9]{40}", data["sha"]):
+                    raise ValueError()
+            except (TypeError, ValueError, KeyError):
+                return self.reply(400, {"error": "Invalid verification metadata"})
+            events = []
+            try:
+                result = verify(data, events.append)
+            except Exception:
+                return self.reply(502, {"error": "Sprite could not retrieve or verify the fixture"})
+            return self.reply(200, {"result": result, "events": events})
         if self.path == "/keys":
             if not self.admin():
                 return
@@ -331,8 +367,11 @@ def duration(run):
 
 
 if __name__ == "__main__":
-    if not ADMIN or not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", REPO):
+    if (WORKER_ONLY or WORKER_URL) and not WORKER_KEY:
+        raise SystemExit("Set FORMALLABS_WORKER_KEY for the split deployment")
+    if (not WORKER_ONLY and not ADMIN) or not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", REPO):
         raise SystemExit("Set FORMALLABS_ADMIN_PASSWORD and a valid FORMALLABS_REPO")
-    init()
-    threading.Thread(target=worker, daemon=True).start()
+    if not WORKER_ONLY:
+        init()
+        threading.Thread(target=worker, daemon=True).start()
     ThreadingHTTPServer((os.getenv("FORMALLABS_BIND", "127.0.0.1"), int(os.getenv("PORT", "8080"))), Handler).serve_forever()
