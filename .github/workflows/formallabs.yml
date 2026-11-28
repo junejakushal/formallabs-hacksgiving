@@ -1,0 +1,17 @@
+name: FormalLabs
+on: [push]
+permissions:
+  contents: read
+jobs:
+  verification:
+    if: ${{ !github.event.deleted }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Submit and monitor verification
+        env:
+          FORMALLABS_URL: ${{ vars.FORMALLABS_URL }}
+          FORMALLABS_CI_KEY: ${{ secrets.FORMALLABS_CI_KEY }}
+        run: python3 ci.py
