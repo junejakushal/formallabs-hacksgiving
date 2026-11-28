@@ -2,12 +2,14 @@ import base64
 import hashlib
 import hmac
 import json
+import mimetypes
 import os
 import re
 import secrets
 import sqlite3
 import subprocess
 import threading
+import time
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 from html import escape
@@ -41,6 +43,7 @@ FORMA_REPO_ID = int(os.getenv("FORMALLABS_FORMA_REPO_ID", "0"))
 ALERT_REPO_ID = int(os.getenv("FORMALLABS_ALERT_REPO_ID", "0"))
 VIR = ".formallabs/vir.json"
 VIR_LIMIT = 256 * 1024
+FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 
 
 @contextmanager
@@ -264,24 +267,151 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
 </style><header><strong>FORMALLABS</strong><a href="/">Runs</a>{'<a href="/setup">Setup</a>' if github.ENABLED else ''}{navigation}</header>
 <main><h1>{title}</h1>{body}</main></html>""", "text/html")
 
-    def admin(self):
+    def check_admin(self):
         encoded = base64.b64encode(f"admin:{ADMIN}".encode()).decode()
         supplied = self.headers.get("Authorization", "").encode()
-        if hmac.compare_digest(supplied, f"Basic {encoded}".encode()):
+        return hmac.compare_digest(supplied, f"Basic {encoded}".encode())
+
+    def admin(self):
+        if self.check_admin():
             return True
         self.reply(401, {"error": "Admin sign-in required"}, headers={"WWW-Authenticate": 'Basic realm="FormalLabs"'})
         return False
+
+    def serve_spa(self, asset_path=None):
+        target = FRONTEND_DIST / (asset_path.lstrip("/") if asset_path else "index.html")
+        if not target.exists() or not target.is_file():
+            target = FRONTEND_DIST / "index.html"
+        if not target.exists():
+            return False
+        mime, _ = mimetypes.guess_type(str(target))
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", (mime or "application/octet-stream") + ("; charset=utf-8" if (mime or "").startswith("text/") else ""))
+        self.send_header("Content-Length", str(len(data)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        self.wfile.write(data)
+        return True
+
+    def serialize_run(self, row, repo_name=None):
+        res = json.loads(row["result"] or "null")
+        return {
+            **dict(row),
+            "repo": repo_name or row["repo"],
+            "result": res,
+            "duration": duration(row),
+            "engine": (res or {}).get("engine", "Pending")
+        }
+
+    def github_session_repos(self):
+        if not github.ENABLED:
+            return None
+        sid = digest(self.cookie("__Host-fl-session"))
+        with db() as conn:
+            session = conn.execute("SELECT credential FROM github_sessions WHERE id=? AND expires>?",
+                                   (sid, int(time.time()))).fetchone()
+        if not session:
+            return None
+        try:
+            credential = json.loads(github.cipher().decrypt(session["credential"]))
+            if credential["expires_at"] <= time.time() + 30:
+                credential = github.user_token(grant_type="refresh_token", refresh_token=credential["refresh_token"])
+                credential["expires_at"] = int(time.time()) + credential["expires_in"]
+                with db() as conn:
+                    conn.execute("UPDATE github_sessions SET credential=? WHERE id=?",
+                                 (github.cipher().encrypt(json.dumps(credential).encode()), sid))
+            return github.repositories(credential["access_token"])
+        except Exception:
+            return None
+
+    def ui_state_get(self, parsed_path):
+        is_admin = self.check_admin()
+        gh_repos = self.github_session_repos()
+        base_meta = {
+            "github_enabled": github.ENABLED,
+            "github_signed_in": gh_repos is not None,
+            "repo": REPO,
+            "github_slug": github.SLUG or "formallabs",
+            "workflow_publisher": github.PUBLISHER,
+            "workflow_release": github.RELEASE or "f18286ebf66bd6ec97c66de9b29fc55635811938"
+        }
+        if not is_admin and gh_repos is None:
+            return self.reply(200, {**base_meta, "authenticated": False, "runs": [], "keys": [], "repos": {}})
+        with db() as conn:
+            if gh_repos is not None and not is_admin:
+                selected = parse_qs(parsed_path.query).get("repo", [""])[0]
+                visible_repos = {repo_id for repo_id in gh_repos if not selected or str(repo_id) == selected}
+                rows = conn.execute("SELECT * FROM runs ORDER BY rowid DESC").fetchall()
+                visible = []
+                for r in rows:
+                    if r["repo_id"] in visible_repos:
+                        visible.append(self.serialize_run(r, gh_repos.get(r["repo_id"])))
+                        if len(visible) == 100:
+                            break
+                return self.reply(200, {
+                    **base_meta,
+                    "authenticated": True,
+                    "mode": "github",
+                    "runs": visible,
+                    "keys": [],
+                    "repos": {str(k): v for k, v in gh_repos.items()}
+                })
+            rows = conn.execute(
+                "SELECT * FROM runs WHERE repo=? AND (repo_id IS NULL OR repo_id=?) ORDER BY rowid DESC LIMIT 100",
+                (REPO, LEGACY_REPO_ID)
+            ).fetchall()
+            key_rows = conn.execute("SELECT id, repo, label, revoked FROM keys ORDER BY id DESC").fetchall()
+            return self.reply(200, {
+                **base_meta,
+                "authenticated": True,
+                "mode": "admin",
+                "runs": [self.serialize_run(r) for r in rows],
+                "keys": [dict(k) for k in key_rows],
+                "repos": {str(k): v for k, v in (gh_repos or {}).items()}
+            })
+
+    def ui_run_detail_get(self, run_id):
+        is_admin = self.check_admin()
+        gh_repos = self.github_session_repos()
+        if not is_admin and gh_repos is None:
+            return self.reply(401, {"error": "Authentication required"})
+        with db() as conn:
+            if is_admin:
+                run = conn.execute(
+                    "SELECT * FROM runs WHERE id=? AND repo=? AND (repo_id IS NULL OR repo_id=?)",
+                    (run_id, REPO, LEGACY_REPO_ID)
+                ).fetchone()
+                repo_name = None
+            else:
+                run = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+                if not run or run["repo_id"] not in gh_repos:
+                    run = None
+                repo_name = gh_repos.get(run["repo_id"]) if run else None
+            if not run:
+                return self.reply(404, {"error": "Run not found"})
+            events = [dict(e) for e in conn.execute("SELECT time, message FROM events WHERE run=? ORDER BY id", (run_id,)).fetchall()]
+            return self.reply(200, {"run": self.serialize_run(run, repo_name), "events": events})
 
     def key(self, conn):
         token = self.headers.get("Authorization", "").removeprefix("Bearer ")
         return conn.execute("SELECT repo FROM keys WHERE digest=? AND revoked=0", (digest(token),)).fetchone()
 
     def do_GET(self):
-        if self.path == "/health":
+        parsed = urlsplit(self.path)
+        if parsed.path == "/health":
             return self.reply(200, {"ok": True})
         if WORKER_ONLY:
             return self.reply(404, {"error": "Page not found"})
-        match = re.fullmatch(r"(/api)?/runs/([a-f0-9]{24})", self.path)
+        if parsed.path == "/api/ui/state":
+            return self.ui_state_get(parsed)
+        ui_run = re.fullmatch(r"/api/ui/runs/([a-f0-9]{24})", parsed.path)
+        if ui_run:
+            return self.ui_run_detail_get(ui_run[1])
+        if parsed.path.startswith("/assets/") and self.serve_spa(parsed.path):
+            return
+        match = re.fullmatch(r"(/api)?/runs/([a-f0-9]{24})", parsed.path)
         if match and match[1]:
             with db() as conn:
                 key = self.key(conn)
@@ -292,6 +422,8 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                     return self.reply(404, {"error": "Run not found"})
                 return self.reply(200, {**dict(run), "result": json.loads(run["result"] or "null"),
                                         "url": f"{BASE}/runs/{run['id']}"})
+        if (parsed.path in ("/", "/operator", "/keys", "/setup") or (match and not match[1])) and self.serve_spa():
+            return
         if github.ENABLED and self.github_get(match):
             return
         if not self.admin():
@@ -531,6 +663,55 @@ jobs:
             return self.reply(200, {"result": result, "events": events})
         if github.ENABLED and self.path == "/api/ci/runs":
             return self.oidc_submit()
+        if self.path == "/api/ui/keys":
+            if not self.check_admin():
+                return self.reply(401, {"error": "Admin sign-in required"})
+            try:
+                payload = json.loads(raw)
+            except Exception:
+                return self.reply(400, {"error": "Invalid JSON body"})
+            with db() as conn:
+                if "revoke" in payload:
+                    conn.execute("UPDATE keys SET revoked=1 WHERE id=?", (int(payload["revoke"]),))
+                    return self.reply(200, {"ok": True})
+                label = str(payload.get("label", "")).strip()
+                if not 0 < len(label) <= 80:
+                    return self.reply(400, {"error": "Invalid key label"})
+                token = "fl_" + secrets.token_urlsafe(32)
+                conn.execute("INSERT INTO keys(digest, repo, label) VALUES (?,?,?)", (digest(token), REPO, label))
+            return self.reply(200, {"token": token, "label": label, "repo": REPO})
+        if self.path == "/api/ui/demo-run":
+            if not self.check_admin():
+                return self.reply(401, {"error": "Admin sign-in required"})
+            try:
+                payload = json.loads(raw)
+                order = payload.get("order", "ascending")
+            except Exception:
+                order = "ascending"
+            run_id = secrets.token_hex(12)
+            sha = secrets.token_hex(20)
+            flagged = order == "descending"
+            verdict = "Flagged" if flagged else "Proved"
+            counts = {"proved": 6, "failed": 3, "unknown": 0} if flagged else {"proved": 9, "failed": 0, "unknown": 0}
+            result = {
+                "engine": "Forma SMT",
+                "revision": FORMA_REVISION,
+                "flagged": flagged,
+                "verdict": verdict,
+                "obligations": counts,
+                "summary": f"{counts['proved']} proved, {counts['failed']} flagged, {counts['unknown']} inconclusive."
+            }
+            ts = now()
+            job = int(time.time() * 1000) % (2**31 - 1)
+            with db() as conn:
+                conn.execute(
+                    "INSERT INTO runs(id,repo,ref,sha,job,attempt,status,created,started,finished,result,notification) VALUES (?,?,?,?,?,1,'completed',?,?,?,?,?)",
+                    (run_id, REPO, "refs/heads/main", sha, job, ts, ts, ts, json.dumps(result), "Not needed")
+                )
+                event(conn, run_id, "Queued from Operator Console")
+                event(conn, run_id, "Checking submitted VIR obligations with Forma SMT")
+                event(conn, run_id, f"Forma SMT: {verdict}")
+            return self.reply(202, {"id": run_id, "url": f"{BASE}/runs/{run_id}"})
         if self.path == "/keys":
             if not self.admin():
                 return
