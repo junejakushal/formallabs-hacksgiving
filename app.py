@@ -327,7 +327,6 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             return None
 
     def ui_state_get(self, parsed_path):
-        is_admin = self.check_admin()
         gh_repos = self.github_session_repos()
         base_meta = {
             "github_enabled": github.ENABLED,
@@ -337,59 +336,40 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             "workflow_publisher": github.PUBLISHER,
             "workflow_release": github.RELEASE or "f18286ebf66bd6ec97c66de9b29fc55635811938"
         }
-        if not is_admin and gh_repos is None:
-            return self.reply(200, {**base_meta, "authenticated": False, "runs": [], "keys": [], "repos": {}})
+        if gh_repos is None:
+            return self.reply(200, {**base_meta, "authenticated": False, "runs": [], "repos": {}})
+        selected = parse_qs(parsed_path.query).get("repo", [""])[0]
+        selected_id = int(selected) if selected.isdigit() and int(selected) in gh_repos else None
+        visible = []
         with db() as conn:
-            if gh_repos is not None and not is_admin:
-                selected = parse_qs(parsed_path.query).get("repo", [""])[0]
-                selected_id = int(selected) if selected.isdigit() and int(selected) in gh_repos else None
-                visible = []
-                if selected_id is not None:
-                    rows = conn.execute("SELECT * FROM runs WHERE repo_id=? ORDER BY rowid DESC LIMIT 100", (selected_id,)).fetchall()
-                    visible = [self.serialize_run(r, gh_repos.get(selected_id)) for r in rows]
-                return self.reply(200, {
-                    **base_meta,
-                    "repo": gh_repos.get(selected_id, "") if selected_id else "",
-                    "authenticated": True,
-                    "mode": "github",
-                    "runs": visible,
-                    "keys": [],
-                    "repos": {str(k): v for k, v in gh_repos.items()}
-                })
-            rows = conn.execute(
-                "SELECT * FROM runs WHERE repo=? AND (repo_id IS NULL OR repo_id=?) ORDER BY rowid DESC LIMIT 100",
-                (REPO, LEGACY_REPO_ID)
-            ).fetchall()
-            key_rows = conn.execute("SELECT id, repo, label, revoked FROM keys ORDER BY id DESC").fetchall()
-            return self.reply(200, {
-                **base_meta,
-                "repo": REPO,
-                "authenticated": True,
-                "mode": "admin",
-                "runs": [self.serialize_run(r) for r in rows],
-                "keys": [dict(k) for k in key_rows],
-                "repos": {str(k): v for k, v in (gh_repos or {}).items()}
-            })
+            if selected_id is not None:
+                rows = conn.execute("SELECT * FROM runs WHERE repo_id=? ORDER BY rowid DESC LIMIT 100", (selected_id,)).fetchall()
+                visible = [self.serialize_run(r, gh_repos.get(selected_id)) for r in rows]
+            else:
+                visible_repos = set(gh_repos.keys())
+                for r in conn.execute("SELECT * FROM runs ORDER BY rowid DESC"):
+                    if r["repo_id"] in visible_repos:
+                        visible.append(self.serialize_run(r, gh_repos.get(r["repo_id"])))
+                        if len(visible) == 100:
+                            break
+        return self.reply(200, {
+            **base_meta,
+            "repo": gh_repos.get(selected_id, "") if selected_id else "",
+            "authenticated": True,
+            "mode": "github",
+            "runs": visible,
+            "repos": {str(k): v for k, v in gh_repos.items()}
+        })
 
     def ui_run_detail_get(self, run_id):
-        is_admin = self.check_admin()
         gh_repos = self.github_session_repos()
-        if not is_admin and gh_repos is None:
-            return self.reply(401, {"error": "Authentication required"})
+        if gh_repos is None:
+            return self.reply(401, {"error": "GitHub sign-in required"})
         with db() as conn:
-            if is_admin:
-                run = conn.execute(
-                    "SELECT * FROM runs WHERE id=? AND repo=? AND (repo_id IS NULL OR repo_id=?)",
-                    (run_id, REPO, LEGACY_REPO_ID)
-                ).fetchone()
-                repo_name = None
-            else:
-                run = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
-                if not run or run["repo_id"] not in gh_repos:
-                    run = None
-                repo_name = gh_repos.get(run["repo_id"]) if run else None
-            if not run:
+            run = conn.execute("SELECT * FROM runs WHERE id=?", (run_id,)).fetchone()
+            if not run or run["repo_id"] not in gh_repos:
                 return self.reply(404, {"error": "Run not found"})
+            repo_name = gh_repos.get(run["repo_id"])
             events = [dict(e) for e in conn.execute("SELECT time, message FROM events WHERE run=? ORDER BY id", (run_id,)).fetchall()]
             return self.reply(200, {"run": self.serialize_run(run, repo_name), "events": events})
 
