@@ -168,13 +168,6 @@
       <a href="/setup" class="nav-link" onclick={(e) => { e.preventDefault(); navigateTo('setup', '/setup'); }}>
         Setup
       </a>
-      <a href="#proof-workbench" class="nav-link" onclick={(e) => {
-        e.preventDefault();
-        const el = document.querySelector('.inspector-window');
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
-      }}>
-        Proofs
-      </a>
       <a href="/health" target="_blank" class="nav-link">
         Status
       </a>
