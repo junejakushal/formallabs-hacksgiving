@@ -75,10 +75,10 @@ jobs:
       code: `request(
   "https://api.resend.com/emails",
   {
-    "from": "FormalLabs <alerts@formallabs.dev>",
-    "to": ["engineering@team.dev"],
+    "from": "FormalLabs <alerts@formallabsai.xyz>",
+    "to": [github_user_email],
     "subject": "FormalLabs run needs attention",
-    "text": f"Run {run['id']} for {run['repo']} flagged a violation."
+    "text": f"Run {run['id']} for {run['repo']} needs attention.\\n{BASE}/runs/{run['id']}"
   },
   {"Authorization": f"Bearer {RESEND_API_KEY}", "Idempotency-Key": f"formallabs/{run['id']}"}
 )`

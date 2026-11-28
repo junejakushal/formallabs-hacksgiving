@@ -73,6 +73,52 @@ def repositories(token):
                               "repositories", token)}
 
 
+def user_email(token):
+    try:
+        profile = call(f"{API}/user", token)
+        if email := profile.get("email"):
+            return email
+    except Exception:
+        pass
+    try:
+        emails = call(f"{API}/user/emails", token)
+        if isinstance(emails, list):
+            for entry in emails:
+                if entry.get("primary") and entry.get("verified") and entry.get("email"):
+                    return entry["email"]
+            for entry in emails:
+                if entry.get("verified") and entry.get("email"):
+                    return entry["email"]
+            for entry in emails:
+                if entry.get("email"):
+                    return entry["email"]
+    except Exception:
+        pass
+    return ""
+
+
+def commit_email(repo, sha, token=None):
+    try:
+        data = call(f"{API}/repos/{repo}/git/commits/{sha}", token)
+        for role in ("author", "committer"):
+            email = (data.get(role) or {}).get("email", "")
+            if email and not email.endswith("@users.noreply.github.com") and "@" in email:
+                return email
+    except Exception:
+        pass
+    try:
+        data = call(f"{API}/repos/{repo}/commits/{sha}", token)
+        for role in ("author", "committer"):
+            login = (data.get(role) or {}).get("login")
+            if login:
+                user_profile = call(f"{API}/users/{login}", token)
+                if email := user_profile.get("email"):
+                    return email
+    except Exception:
+        pass
+    return ""
+
+
 def installation(repo, repo_id):
     token = app_token()
     installation = call(f"{API}/repos/{repo}/installation", token)

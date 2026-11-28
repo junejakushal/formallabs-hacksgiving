@@ -81,6 +81,8 @@ def init():
             id TEXT PRIMARY KEY, credential BLOB, expires INTEGER);
         CREATE TABLE IF NOT EXISTS ci_polls (
             digest TEXT PRIMARY KEY, run TEXT, expires INTEGER);
+        CREATE TABLE IF NOT EXISTS repo_contacts (
+            repo_id INTEGER PRIMARY KEY, email TEXT, updated TEXT);
         """)
         if LEGACY_REPO_ID:
             conn.execute("UPDATE runs SET repo_id=? WHERE repo=? AND repo_id IS NULL", (LEGACY_REPO_ID, REPO))
@@ -118,17 +120,32 @@ def snapshot(run, path, limit):
     raise ValueError("Repository credentials are required")
 
 
-def notify(run):
-    key, sender, recipient = (os.getenv(name) for name in ("RESEND_API_KEY", "RESEND_FROM", "RESEND_TO"))
-    if not all((key, sender, recipient)):
+def resolve_recipient(run, token=None):
+    if email := github.commit_email(run["repo"], run["sha"], token):
+        return email
+    if run.get("repo_id"):
+        with db() as conn:
+            row = conn.execute("SELECT email FROM repo_contacts WHERE repo_id=?", (run["repo_id"],)).fetchone()
+            if row and row["email"]:
+                return row["email"]
+    return os.getenv("RESEND_TO", "")
+
+
+def notify(run, recipient=None):
+    key = os.getenv("RESEND_API_KEY")
+    sender = os.getenv("RESEND_FROM") or "FormalLabs <alerts@formallabsai.xyz>"
+    if "formallabsai.xyz" not in sender:
+        sender = "FormalLabs <alerts@formallabsai.xyz>"
+    target = recipient or resolve_recipient(run)
+    if not all((key, sender, target)):
         return "Disabled"
     try:
         request("https://api.resend.com/emails",
-                {"from": sender, "to": [recipient], "subject": "FormalLabs run needs attention",
+                {"from": sender, "to": [target], "subject": "FormalLabs run needs attention",
                  "text": f"Run {run['id']} for {run['repo']} needs attention.\n{BASE}/runs/{run['id']}"},
                 {"Authorization": f"Bearer {key}", "Idempotency-Key": f"formallabs/{run['id']}",
                  "User-Agent": "FormalLabs/1.0"})
-        return "Accepted by Resend"
+        return f"Accepted by Resend ({target})"
     except Exception:
         return "Delivery failed"
 
@@ -168,13 +185,15 @@ def process(run):
             event(conn, run["id"], message)
 
     status = "completed"
+    gh_token = None
     try:
         if WORKER_URL:
             emit("Dispatching verification to Fly Sprite")
             payload = {"repo": run["repo"], "repo_id": run["repo_id"], "sha": run["sha"]}
             if run["repo_id"] and github.ENABLED:
                 installation = github.installation(run["repo"], run["repo_id"])
-                payload["github_token"] = github.mint(installation, run["repo_id"])
+                gh_token = github.mint(installation, run["repo_id"])
+                payload["github_token"] = gh_token
             response = request(f"{WORKER_URL}/internal/verify", payload,
                                {"Authorization": f"Bearer {WORKER_KEY}"}, timeout=50)
             for message in response["events"]:
@@ -194,8 +213,9 @@ def process(run):
         status = "errored"
         result = {"engine": "Forma SMT", "summary": "Could not retrieve or verify the VIR artifact."}
         emit(result["summary"])
-    should_notify = ALERT_REPO_ID and run["repo_id"] == ALERT_REPO_ID and result.get("verdict") == "Flagged"
-    notification = notify(run) if should_notify else "Not needed"
+    should_notify = result.get("verdict") == "Flagged" and (not ALERT_REPO_ID or run["repo_id"] == ALERT_REPO_ID or run["repo_id"] is not None)
+    recipient = resolve_recipient(dict(run), gh_token) if should_notify else ""
+    notification = notify(run, recipient) if should_notify else "Not needed"
     with db() as conn:
         conn.execute("UPDATE runs SET status=?, finished=?, result=?, notification=? WHERE id=?",
                      (status, now(), json.dumps(result), notification, run["id"]))
@@ -322,7 +342,14 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                 with db() as conn:
                     conn.execute("UPDATE github_sessions SET credential=? WHERE id=?",
                                  (github.cipher().encrypt(json.dumps(credential).encode()), sid))
-            return github.repositories(credential["access_token"])
+            repos = github.repositories(credential["access_token"])
+            email = github.user_email(credential["access_token"])
+            if email and repos:
+                with db() as conn:
+                    for rid in repos:
+                        conn.execute("INSERT OR REPLACE INTO repo_contacts(repo_id, email, updated) VALUES (?,?,?)",
+                                     (rid, email, now()))
+            return repos
         except Exception:
             return None
 
@@ -486,8 +513,18 @@ jobs:
                 return True
             try:
                 credential = github.user_token(code=query["code"][0], redirect_uri=BASE + "/github/callback")
-                credential["access_token"]
+                token_val = credential["access_token"]
                 credential["expires_at"] = int(time.time()) + credential.get("expires_in", 3600)
+                if email := github.user_email(token_val):
+                    credential["email"] = email
+                    try:
+                        repos = github.repositories(token_val)
+                        with db() as conn:
+                            for rid in repos:
+                                conn.execute("INSERT OR REPLACE INTO repo_contacts(repo_id, email, updated) VALUES (?,?,?)",
+                                             (rid, email, now()))
+                    except Exception:
+                        pass
                 sid = secrets.token_urlsafe(32)
                 with db() as conn:
                     conn.execute("DELETE FROM github_sessions WHERE expires <= ?", (int(time.time()),))
