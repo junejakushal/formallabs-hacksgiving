@@ -332,7 +332,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
         base_meta = {
             "github_enabled": github.ENABLED,
             "github_signed_in": gh_repos is not None,
-            "repo": REPO,
+            "repo": "",
             "github_slug": github.SLUG or "formallabs",
             "workflow_publisher": github.PUBLISHER,
             "workflow_release": github.RELEASE or "f18286ebf66bd6ec97c66de9b29fc55635811938"
@@ -342,16 +342,14 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
         with db() as conn:
             if gh_repos is not None and not is_admin:
                 selected = parse_qs(parsed_path.query).get("repo", [""])[0]
-                visible_repos = {repo_id for repo_id in gh_repos if not selected or str(repo_id) == selected}
-                rows = conn.execute("SELECT * FROM runs ORDER BY rowid DESC").fetchall()
+                selected_id = int(selected) if selected.isdigit() and int(selected) in gh_repos else None
                 visible = []
-                for r in rows:
-                    if r["repo_id"] in visible_repos:
-                        visible.append(self.serialize_run(r, gh_repos.get(r["repo_id"])))
-                        if len(visible) == 100:
-                            break
+                if selected_id is not None:
+                    rows = conn.execute("SELECT * FROM runs WHERE repo_id=? ORDER BY rowid DESC LIMIT 100", (selected_id,)).fetchall()
+                    visible = [self.serialize_run(r, gh_repos.get(selected_id)) for r in rows]
                 return self.reply(200, {
                     **base_meta,
+                    "repo": gh_repos.get(selected_id, "") if selected_id else "",
                     "authenticated": True,
                     "mode": "github",
                     "runs": visible,
@@ -365,6 +363,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             key_rows = conn.execute("SELECT id, repo, label, revoked FROM keys ORDER BY id DESC").fetchall()
             return self.reply(200, {
                 **base_meta,
+                "repo": REPO,
                 "authenticated": True,
                 "mode": "admin",
                 "runs": [self.serialize_run(r) for r in rows],

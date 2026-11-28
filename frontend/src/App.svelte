@@ -4,11 +4,11 @@
 
   // Dashboard / Backend state
   let activeSection = $state('overview'); // 'overview' | 'runs' | 'keys' | 'setup' | 'run-detail'
-  let controlTab = $state('runs'); // 'runs' | 'keys' | 'setup'
+  let controlTab = $state('setup'); // default to 'setup' for unauthenticated visitors; switches to 'runs' when authenticated
 
   let authState = $state({
     authenticated: false,
-    mode: 'admin', // 'admin' | 'github'
+    mode: 'github', // 'admin' | 'github'
     githubEnabled: false,
     githubSignedIn: false,
     repo: '',
@@ -60,9 +60,10 @@
       }
       if (res.ok) {
         const data = await res.json();
+        const wasAuthed = authState.authenticated;
         authState = {
           authenticated: data.authenticated,
-          mode: data.mode || 'admin',
+          mode: data.mode || 'github',
           githubEnabled: Boolean(data.github_enabled),
           githubSignedIn: Boolean(data.github_signed_in),
           repo: data.repo || '',
@@ -73,6 +74,9 @@
         runs = data.runs || [];
         keys = data.keys || [];
         repos = data.repos || {};
+        if (data.authenticated && !wasAuthed && window.location.pathname === '/') {
+          controlTab = 'runs';
+        }
       }
     } catch (e) {
       // keep existing UI state if offline
@@ -250,12 +254,16 @@
     </a>
 
     <nav class="nav-links">
-      <a href="#dashboard" class="nav-link" onclick={(e) => { e.preventDefault(); navigateTo('runs', '/'); }}>
-        Runs
-      </a>
-      <a href="/keys" class="nav-link" onclick={(e) => { e.preventDefault(); navigateTo('keys', '/keys'); }}>
-        API Keys
-      </a>
+      {#if authState.authenticated}
+        <a href="#dashboard" class="nav-link" onclick={(e) => { e.preventDefault(); navigateTo('runs', '/'); }}>
+          Runs
+        </a>
+      {/if}
+      {#if authState.authenticated && authState.mode === 'admin'}
+        <a href="/keys" class="nav-link" onclick={(e) => { e.preventDefault(); navigateTo('keys', '/keys'); }}>
+          API Keys
+        </a>
+      {/if}
       <a href="/setup" class="nav-link" onclick={(e) => { e.preventDefault(); navigateTo('setup', '/setup'); }}>
         GitHub App
       </a>
@@ -379,33 +387,37 @@
         </p>
       </div>
 
-      <!-- Resend-style 3-column illuminated tab selector -->
+      <!-- Resend-style illuminated tab selector -->
       <div class="control-tabs">
-        <button
-          class="control-tab-card {controlTab === 'runs' && activeSection !== 'run-detail' ? 'active' : ''}"
-          onclick={() => { controlTab = 'runs'; activeSection = 'runs'; window.history.pushState({}, '', '/'); }}
-        >
-          <div class="tab-card-top">
-            <span class="tab-icon">◈</span>
-            <span class="tab-title">Verification Runs</span>
-            <span class="tab-count font-mono-code">{runs.length}</span>
-          </div>
-          <p class="tab-desc">Real-time commit verification queue, Sprite execution duration, and Resend notification status.</p>
-          <div class="tab-bottom-glow"></div>
-        </button>
+        {#if authState.authenticated}
+          <button
+            class="control-tab-card {controlTab === 'runs' && activeSection !== 'run-detail' ? 'active' : ''}"
+            onclick={() => { controlTab = 'runs'; activeSection = 'runs'; window.history.pushState({}, '', '/'); }}
+          >
+            <div class="tab-card-top">
+              <span class="tab-icon">◈</span>
+              <span class="tab-title">Verification Runs</span>
+              <span class="tab-count font-mono-code">{runs.length}</span>
+            </div>
+            <p class="tab-desc">Authorized commit verification logs for your selected repository.</p>
+            <div class="tab-bottom-glow"></div>
+          </button>
+        {/if}
 
-        <button
-          class="control-tab-card {controlTab === 'keys' && activeSection !== 'run-detail' ? 'active' : ''}"
-          onclick={() => { controlTab = 'keys'; activeSection = 'keys'; window.history.pushState({}, '', '/keys'); }}
-        >
-          <div class="tab-card-top">
-            <span class="tab-icon">⌘</span>
-            <span class="tab-title">CI API Keys</span>
-            <span class="tab-count font-mono-code">{keys.filter(k => !k.revoked).length} active</span>
-          </div>
-          <p class="tab-desc">Mint and revoke SHA-256 hashed Bearer keys scoped to {authState.repo}.</p>
-          <div class="tab-bottom-glow"></div>
-        </button>
+        {#if authState.authenticated && authState.mode === 'admin'}
+          <button
+            class="control-tab-card {controlTab === 'keys' && activeSection !== 'run-detail' ? 'active' : ''}"
+            onclick={() => { controlTab = 'keys'; activeSection = 'keys'; window.history.pushState({}, '', '/keys'); }}
+          >
+            <div class="tab-card-top">
+              <span class="tab-icon">⌘</span>
+              <span class="tab-title">CI API Keys</span>
+              <span class="tab-count font-mono-code">{keys.filter(k => !k.revoked).length} active</span>
+            </div>
+            <p class="tab-desc">Mint and revoke SHA-256 hashed Bearer keys scoped to {authState.repo}.</p>
+            <div class="tab-bottom-glow"></div>
+          </button>
+        {/if}
 
         <button
           class="control-tab-card {controlTab === 'setup' && activeSection !== 'run-detail' ? 'active' : ''}"
@@ -432,8 +444,10 @@
 
           <div class="console-breadcrumb font-mono-code">
             <span>formallabs</span>
-            <span class="sep">/</span>
-            <span>{authState.repo}</span>
+            {#if authState.authenticated && authState.repo}
+              <span class="sep">/</span>
+              <span>{authState.repo}</span>
+            {/if}
             {#if activeSection === 'run-detail' && selectedRun}
               <span class="sep">/</span>
               <span class="crumb-highlight">runs/{selectedRun.id.slice(0, 10)}</span>
@@ -445,9 +459,13 @@
 
           <div class="console-actions">
             {#if authState.authenticated}
-                                          <button class="console-action-btn font-mono-code" onclick={() => fetchDashboardState()}>
+              <button class="console-action-btn font-mono-code" onclick={() => fetchDashboardState()}>
                 ↻ Refresh
               </button>
+            {:else if authState.githubEnabled}
+              <a href="/github/login" class="console-action-btn highlight font-mono-code">
+                Sign in with GitHub →
+              </a>
             {:else}
               <button class="console-action-btn highlight font-mono-code" onclick={() => (showAuthModal = true)}>
                 Unlock Operator Console →
@@ -461,20 +479,25 @@
         {#if !authState.authenticated && controlTab !== 'setup'}
           <div class="auth-gate">
             <div class="auth-gate-box">
-              <div class="auth-badge font-mono-code">OPERATOR AUTHENTICATION REQUIRED</div>
-              <h3>Sign in to view live verification runs & CI keys</h3>
+              <div class="auth-badge font-mono-code">AUTHORIZED REPOSITORY ACCESS ONLY</div>
+              <h3>Sign in to view verification runs for your repository</h3>
               <p>
-                Enter your FormalLabs administrator password or connect with GitHub OAuth to manage runs for <strong class="font-mono-code">{authState.repo}</strong>.
+                Verification logs are private to authorized repository collaborators. Sign in with GitHub to select a connected repository, or unlock with an operator password.
               </p>
+              {#if authState.githubEnabled}
+                <div style="margin: 8px 0 12px;">
+                  <a href="/github/login" class="btn-primary-white">Sign in with GitHub</a>
+                </div>
+              {/if}
               <form class="inline-auth-form" onsubmit={handleAdminSignIn}>
                 <input
                   type="password"
-                  placeholder="FORMALLABS_ADMIN_PASSWORD"
+                  placeholder="Operator password"
                   bind:value={adminPassword}
                   class="auth-input font-mono-code"
                   required
                 />
-                <button type="submit" class="btn-primary-white">Unlock Console</button>
+                <button type="submit" class="btn-glass">Operator Unlock</button>
               </form>
               {#if authError}
                 <p class="auth-err">{authError}</p>
@@ -570,16 +593,16 @@
         {:else if controlTab === 'runs'}
           <!-- RUNS TABLE VIEW -->
           <div class="console-body">
-            {#if Object.keys(repos).length > 0}
-              <div class="filter-bar">
-                <label class="font-mono-code">
-                  Repository
+            {#if authState.mode === 'github'}
+              <div class="filter-bar" style="margin-bottom: 20px;">
+                <label class="font-mono-code" style="display: flex; align-items: center; gap: 12px;">
+                  <span>Authorized Repository</span>
                   <select
                     class="sim-select font-mono-code"
                     bind:value={selectedRepoFilter}
                     onchange={() => fetchDashboardState()}
                   >
-                    <option value="">All connected repositories</option>
+                    <option value="">Select a connected repository…</option>
                     {#each Object.entries(repos) as [id, name] (id)}
                       <option value={id}>{name}</option>
                     {/each}
@@ -588,9 +611,14 @@
               </div>
             {/if}
 
-            {#if runs.length === 0}
+            {#if authState.mode === 'github' && !selectedRepoFilter}
               <div class="empty-state">
-                <h4>No verification runs recorded yet</h4>
+                <h4>Select an authorized repository</h4>
+                <p>Choose one of your connected GitHub repositories above to inspect its verification run logs.</p>
+              </div>
+            {:else if runs.length === 0}
+              <div class="empty-state">
+                <h4>No verification runs recorded for this repository</h4>
                 <p>Push a commit with a VIR artifact to start a verification run.</p>
               </div>
             {:else}
