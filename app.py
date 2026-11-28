@@ -273,7 +273,7 @@ h1{{font-size:clamp(32px,6vw,48px);margin:0 0 12px}}p,th{{color:#afc4bb}}
 table{{width:100%;border-collapse:collapse;background:#13241e}}th,td{{padding:16px;text-align:left;border-bottom:1px solid #294039}}
 section{{overflow:auto;margin:24px 0}}pre{{white-space:pre-wrap;background:#13241e;padding:20px}}
 button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{background:#77ebad;color:#0b1714;border:0}}
-</style><header><strong>FORMALLABS</strong><a href="/">Runs</a>{navigation}</header>
+</style><header><strong>FORMALLABS</strong><a href="/">Runs</a>{'<a href="/setup">Setup</a>' if github.ENABLED else ''}{navigation}</header>
 <main><h1>{title}</h1>{body}</main></html>""", "text/html")
 
     def admin(self):
@@ -348,9 +348,31 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
         cookies = SimpleCookie(self.headers.get("Cookie", ""))
         return cookies[name].value if name in cookies else ""
 
+    def workflow_setup(self):
+        install = f"https://github.com/apps/{escape(github.SLUG, quote=True)}/installations/new"
+        snippet = f"""name: FormalLabs
+on: [push]
+jobs:
+  verify:
+    permissions:
+      id-token: write
+    uses: {github.PUBLISHER}@{github.RELEASE}"""
+        return f"""<p>Run advisory verification on GitHub pushes and view the results for your connected repositories.</p>
+<ol>
+<li><strong>Sign in with GitHub.</strong> Use an account with access to the repository.</li>
+<li><strong><a href="{install}">Install the FormalLabs GitHub App.</a></strong> Choose Only select repositories and select the repositories you want to connect. The app requests read-only repository access.</li>
+<li><strong>Add the workflow.</strong> Create <code>.github/workflows/formallabs.yml</code> with the YAML below. If you already have a push workflow, add the <code>verify</code> job under its <code>jobs</code> section. GitHub OIDC authenticates the run automatically.</li>
+<li><strong>Commit and push.</strong> Open the FormalLabs job summary in GitHub Actions and follow its dashboard link.</li>
+</ol>
+<pre><code>{escape(snippet)}</code></pre>
+<p>The demo verifier checks <code>demo/schedule.json</code> when present. Other commits show <strong>Skipped</strong>. Results are advisory.</p>"""
+
     def github_get(self, match):
         import time
         path = urlsplit(self.path)
+        if path.path == "/setup":
+            self.dashboard("Set up FormalLabs", self.workflow_setup())
+            return True
         if path.path == "/github/login":
             state = secrets.token_urlsafe(32)
             self.redirect(github.authorize_url(BASE, state),
@@ -397,7 +419,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
             if match:
                 self.redirect("/github/login")
             else:
-                self.dashboard("Sign in", '<p><a href="/github/login">Sign in with GitHub</a></p>')
+                self.dashboard("Set up FormalLabs", self.workflow_setup())
             return True
         try:
             credential = json.loads(github.cipher().decrypt(session["credential"]))
@@ -438,16 +460,9 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                         break
         options = "".join(f'<option value="{repo_id}" {"selected" if str(repo_id) == selected else ""}>{escape(name)}</option>'
                           for repo_id, name in repos.items())
-        snippet = f"""name: FormalLabs
-on: [push]
-jobs:
-  verify:
-    permissions:
-      id-token: write
-    uses: {github.PUBLISHER}@{github.RELEASE}"""
         self.dashboard("Runs", f'<p><a href="https://github.com/apps/{escape(github.SLUG, quote=True)}/installations/new">Connect repositories</a></p>'
                        + f'<form method="get"><label>Repository <select name="repo"><option value="">All connected repositories</option>{options}</select></label><button>Filter</button></form>'
-                       + f"<details><summary>Copy workflow to .github/workflows/formallabs.yml</summary><pre>{escape(snippet)}</pre></details>"
+                       + '<p><a href="/setup">View setup instructions and workflow YAML</a></p>'
                        + table(["Repository", "Commit", "Status"], [
                            (escape(repos[row["repo_id"]]), f'<a href="/runs/{row["id"]}">{row["sha"][:7]}</a>', row["status"])
                            for row in visible]),
