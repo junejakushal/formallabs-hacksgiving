@@ -1,5 +1,5 @@
 <script>
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import HeroCube from './lib/HeroCube.svelte';
   import RunReport from './lib/RunReport.svelte';
 
@@ -23,6 +23,7 @@
   let selectedRun = $state(null);
   let selectedRunEvents = $state([]);
   let loading = $state(false);
+  let sessionChecked = $state(false); // until the first state reply, the console shows a loading view, not the signed-out one
   // What the report pane says before a report's text exists, by report status.
   const reportPlaceholder = {
     investigating: 'Waiting for the investigation report.',
@@ -132,10 +133,16 @@
 
   onMount(() => {
     const path = window.location.pathname;
-    fetchDashboardState().then(() => {
-      const match = path.match(/^\/runs\/([a-f0-9]{24})$/);
-      if (match) {
-        openRunDetail(match[1], false);
+    const runMatch = path.match(/^\/runs\/([a-f0-9]{24})$/);
+    // A run is requested together with the state and shown when it lands; the page scrolls to it once both are shown,
+    // since the signed-in state adds content above it.
+    const runShown = runMatch ? openRunDetail(runMatch[1], false, true) : null;
+    fetchDashboardState().then(async () => {
+      sessionChecked = true;
+      if (runShown) {
+        await runShown;
+        await tick();
+        document.querySelector('.console-frame')?.scrollIntoView({ behavior: 'smooth' });
       } else if (path === '/setup') {
         controlTab = 'setup';
         const el = document.getElementById('dashboard');
@@ -335,7 +342,7 @@
                 <span class="sep">/</span>
                 <span class="crumb-highlight">{controlTab}</span>
               {/if}
-            {:else}
+            {:else if sessionChecked}
               <span class="sep">/</span>
               <span class="crumb-highlight">onboarding</span>
             {/if}
@@ -354,7 +361,7 @@
               <button class="console-action-btn font-mono-code" onclick={() => fetchDashboardState()}>
                 ↻ Refresh
               </button>
-            {:else}
+            {:else if sessionChecked}
               <a href="/github/login" class="console-action-btn highlight font-mono-code">
                 Sign in with GitHub →
               </a>
@@ -362,7 +369,8 @@
           </div>
         </div>
 
-        {#if authState.githubSignedIn && activeSection === 'run-detail' && selectedRun}
+        <!-- A run is only ever loaded from /api/ui/runs/<id>, which checks the session's access itself -->
+        {#if activeSection === 'run-detail' && selectedRun}
           <!-- RUN DETAILS VIEW -->
           <div class="console-body">
             <div class="detail-header">
@@ -536,6 +544,8 @@
             {/if}
           </div>
 
+        {:else if !sessionChecked}
+          <div class="console-body"><p class="muted">Loading…</p></div>
         {:else}
           <!-- GENERIC SETUP / GITHUB OIDC VIEW (Default when signed out) -->
           <div class="console-body setup-body">

@@ -78,6 +78,10 @@ INVESTIGATION_QUEUE = queue.Queue(maxsize=4)  # waiting investigations; a run be
 SPRITE_API_SOCKET = Path("/.sprite/api.sock")
 HOLD_REFRESH_SECONDS = 60
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
+SESSION_REPOSITORIES_SECONDS = 90  # a session's visible repositories are reused this long before GitHub is asked again
+SESSION_REPOSITORIES = {}  # session digest: (time.monotonic() deadline, {repository id: full name})
+SESSION_REPOSITORIES_LOCK = threading.Lock()
+SESSION_LOOKUP_LOCK = threading.Lock()  # one GitHub lookup at a time, so two requests never spend one refresh token
 # The structured copy of the agent's output that the run page lays out: the keys formallabs-investigate documents.
 # A type is a JSON scalar, a tuple lists alternatives, a list holds items of one shape, a dict is an object.
 NULL = type(None)
@@ -609,23 +613,43 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
         with db() as conn:
             session = conn.execute("SELECT credential FROM github_sessions WHERE id=? AND expires>?",
                                    (sid, int(time.time()))).fetchone()
-        if not session:
+        if not session:  # checked on every request, so a signed-out or expired session never reaches the cache
             return None
+        with SESSION_REPOSITORIES_LOCK:
+            deadline, repos = SESSION_REPOSITORIES.get(sid, (0, None))
+        if deadline > time.monotonic():
+            return repos
+        with SESSION_LOOKUP_LOCK:
+            return self.looked_up_repositories(sid)
+
+    def looked_up_repositories(self, sid):
+        """The session's repositories from GitHub, unless the lookup just before this one kept them; the session is read
+        again, since that lookup may have refreshed its token."""
+        with db() as conn:
+            session = conn.execute("SELECT credential FROM github_sessions WHERE id=?", (sid,)).fetchone()
+        with SESSION_REPOSITORIES_LOCK:
+            deadline, repos = SESSION_REPOSITORIES.get(sid, (0, None))
+        if not session or deadline > time.monotonic():
+            return repos if session else None
         try:
             credential = json.loads(github.cipher().decrypt(session["credential"]))
             if credential["expires_at"] <= time.time() + 30:
-                credential = github.user_token(grant_type="refresh_token", refresh_token=credential["refresh_token"])
+                credential = {**github.user_token(grant_type="refresh_token", refresh_token=credential["refresh_token"]),
+                              "email": credential.get("email", "")}  # the email from sign-in is kept
                 credential["expires_at"] = int(time.time()) + credential["expires_in"]
                 with db() as conn:
                     conn.execute("UPDATE github_sessions SET credential=? WHERE id=?",
                                  (github.cipher().encrypt(json.dumps(credential).encode()), sid))
             repos = github.repositories(credential["access_token"])
-            email = github.user_email(credential["access_token"])
-            if email and repos:
+            if credential.get("email") and repos:  # the email is looked up once, at sign-in
                 with db() as conn:
                     for rid in repos:
                         conn.execute("INSERT OR REPLACE INTO repo_contacts(repo_id, email, updated) VALUES (?,?,?)",
-                                     (rid, email, now()))
+                                     (rid, credential["email"], now()))
+            with SESSION_REPOSITORIES_LOCK:  # only a lookup that succeeded is kept; expired ones are dropped
+                for expired in [key for key, (expiry, _) in SESSION_REPOSITORIES.items() if expiry <= time.monotonic()]:
+                    del SESSION_REPOSITORIES[expired]
+                SESSION_REPOSITORIES[sid] = (time.monotonic() + SESSION_REPOSITORIES_SECONDS, repos)
             return repos
         except Exception:
             return None
@@ -953,6 +977,8 @@ jobs:
             with db() as conn:
                 conn.execute("DELETE FROM github_sessions WHERE id=?",
                              (digest(self.cookie("__Host-fl-session")),))
+            with SESSION_REPOSITORIES_LOCK:
+                SESSION_REPOSITORIES.pop(digest(self.cookie("__Host-fl-session")), None)
             return self.redirect("/", "__Host-fl-session=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax")
         try:
             length = int(self.headers.get("Content-Length", "0"))

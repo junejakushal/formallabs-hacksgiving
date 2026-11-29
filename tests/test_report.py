@@ -1,24 +1,30 @@
-"""Tests for the report path: the dashboard's `/internal/report`, its structured copy, its expiry, and the Sprite hold.
+"""Tests for the report path: the dashboard's `/internal/report`, its structured copy, its expiry, and the Sprite hold;
+and the run page's access check with each session's visible repositories cached.
 
 - The dashboard runs as a real HTTP server on a loopback port with a scratch database. The
   worker's dispatch reply is replaced, so a report can be posted before the verdict is recorded.
 - The hold runs curl against a fake Tasks API on a Unix socket in a scratch directory.
+- The access check replaces GitHub's repository listing (`github_access.repositories`) with a function.
 
 NOTE. The replaced dispatch and the fake socket are provisional stand-ins. The real Tasks API is
       on the Sprite only (`/.sprite/api.sock`).
 """
 import http.client
 import json
+import os
 import socketserver
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest import mock
+
+from cryptography.fernet import Fernet
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import app  # noqa: E402
@@ -131,6 +137,58 @@ class ReportRoute(unittest.TestCase):
             with self.subTest(details=str(details)[:80]):
                 self.assertEqual(self.post({"run": "9" * 24, "status": "ready", "report": "text", "details": details}), 400)
         self.assertEqual(self.stored_report("9" * 24), ("completed", "investigating", None))
+
+    def test_run_page_access_is_unchanged_with_each_sessions_repositories_cached(self):
+        self.add_run("6" * 24, "completed")
+        self.enterContext(mock.patch.dict(os.environ, {"FORMALLABS_SESSION_KEY": Fernet.generate_key().decode()}))
+        self.enterContext(mock.patch.object(app.github, "ENABLED", True))
+        self.enterContext(mock.patch.dict(app.SESSION_REPOSITORIES, clear=True))
+        lookups = []
+
+        def repositories(token):  # the session named "failing" cannot be checked with GitHub
+            lookups.append(token)
+            if token == "failing":
+                raise OSError("GitHub did not answer")
+            return {1: app.REPO} if token == "owner" else {2: "someone/else"}
+
+        def refresh(**fields):  # slow, so that two requests at once would both reach it without the lookup lock
+            time.sleep(0.3)
+            refreshes.append(fields["refresh_token"])
+            return {"access_token": "owner", "expires_in": 3600}
+
+        refreshes = []
+        self.enterContext(mock.patch.object(app.github, "repositories", repositories))
+        self.enterContext(mock.patch.object(app.github, "user_token", refresh))
+        with app.db() as conn:
+            conn.execute("UPDATE runs SET repo_id=1 WHERE id=?", ("6" * 24,))
+            for session in ("owner", "other", "failing", "expiring"):  # each session's token is its name
+                credential = json.dumps({"access_token": session, "refresh_token": session, "email": "",
+                                         "expires_at": time.time() + (0 if session == "expiring" else 3600)})
+                conn.execute("INSERT INTO github_sessions VALUES (?,?,?)",
+                             (app.digest(session), app.github.cipher().encrypt(credential.encode()), int(time.time()) + 600))
+
+        def status(method, path, session):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            connection.request(method, path, headers={"Cookie": f"__Host-fl-session={session}", "Origin": app.BASE})
+            response_status = connection.getresponse().status
+            connection.close()
+            return response_status
+
+        run_page = f"/api/ui/runs/{'6' * 24}"
+        with mock.patch.object(app, "SESSION_REPOSITORIES_SECONDS", 0):  # kept no time, so each request asks GitHub
+            self.assertEqual([status("GET", run_page, "other") for _ in range(2)], [404, 404])
+        self.assertEqual([status("GET", run_page, session) for session in ("owner", "owner", "other", "failing", "failing", "none")],
+                         [200, 200, 404, 401, 401, 401])
+        with ThreadPoolExecutor(2) as pool:  # two requests at once from a session whose token must be refreshed
+            self.assertEqual(list(pool.map(lambda _: status("GET", run_page, "expiring"), range(2))), [200, 200])
+        self.assertEqual(refreshes, ["expiring"])  # the refresh token is spent once
+        # One lookup a session while it is kept, and one for the refreshed token; a failure is not kept
+        self.assertEqual(lookups, ["other", "other", "owner", "other", "failing", "failing", "owner"])
+        self.assertEqual(status("POST", "/github/logout", "owner"), 303)
+        self.assertEqual((status("GET", run_page, "owner"), app.digest("owner") in app.SESSION_REPOSITORIES), (401, False))
+        with app.db() as conn:  # a session that expires while its repositories are still kept
+            conn.execute("DELETE FROM github_sessions WHERE id=?", (app.digest("other"),))
+        self.assertEqual((status("GET", run_page, "other"), app.digest("other") in app.SESSION_REPOSITORIES), (401, True))
 
     def test_reports_not_back_in_45_minutes_time_out(self):
         def finished_minutes_ago(minutes):
