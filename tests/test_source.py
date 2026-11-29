@@ -14,7 +14,8 @@ What they check:
   the allowlist, and its scratch directory and process group are gone afterwards.
 
 NOTE. The fake engine and the replaced GitHub calls are provisional stand-ins; the tarballs are
-      real. Each run makes two codeload downloads (`python3 -m unittest discover -s tests`).
+      real. Each run makes three codeload downloads, one of them cut at 1 MiB
+      (`python3 -m unittest discover -s tests`).
 """
 import io
 import json

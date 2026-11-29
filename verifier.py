@@ -10,7 +10,9 @@
 - `source_result` maps the engine's output to a run result: the counts, and the unproven sites by
   file and line. The engine's message is shown only for a rejected recipe or a failed build.
 
-Used by app.py: `verify` (`FormaVerifier`, `error_result`) and `verify_source` (the other three).
+Used by app.py (`grep -n verifier app.py`): `verify` uses `FormaVerifier` and `error_result`; `verify_source` uses
+`extract_source`, `run_private`, `source_result`, `error_result`, `ENGINE_ERROR`, `SourceRejected` and
+`PrivateCommandFailed`.
 NOTE. `filter="data"` needs Python 3.12 or later; the Dockerfile has 3.13.
 NOTE. Output outside the engine's schema 1 is an engine error, never a partial result.
 """
