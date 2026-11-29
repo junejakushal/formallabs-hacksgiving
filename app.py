@@ -190,12 +190,15 @@ def notify(run, recipient=None):
 
 
 def call_tasks_api(http_method, task_name, request_body=None):
-    """One Tasks API call on the Sprite's own socket. curl prints a failure to the service log."""
+    """One Tasks API call on the Sprite's own socket. A failure goes to the service log, and the caller goes on."""
     arguments = ["curl", "-fsS", "--max-time", "5", "--unix-socket", str(SPRITE_API_SOCKET), "-X", http_method,
                  "-o", os.devnull, f"http://sprite/v1/tasks/{task_name}"]
     if request_body is not None:
         arguments += ["-H", "Content-Type: application/json", "-d", json.dumps(request_body)]
-    subprocess.run(arguments, stdin=subprocess.DEVNULL, check=False)
+    try:
+        subprocess.run(arguments, stdin=subprocess.DEVNULL, check=False)
+    except OSError as error:  # curl could not start: a failed call like any other
+        print(f"Tasks API call failed: {error}", file=sys.stderr)
 
 
 @contextmanager
