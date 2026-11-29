@@ -1,18 +1,13 @@
 """Engine-facing parts of the worker: the commit's source tree and forma's private commands.
 
-- `FormaVerifier` proves a checked-in `.formallabs/vir.json` (the pilot flow, kept for commits
-  without a build recipe).
-- `extract_source` unpacks a commit tarball into a new directory and returns its one top-level
-  directory. It refuses links and caps the member count and size; the standard library's `data`
-  filter owns the path rules (absolute paths, `..`, device files).
+- `FormaVerifier` proves a checked-in `.formallabs/vir.json` (the pilot flow).
+- `extract_source` unpacks a commit tarball and returns its one top-level directory. It refuses
+  links and caps entries and size; `tarfile`'s `data` filter owns the path rules.
 - `run_private` runs a private command with `--deadline`, kills its process group at
   `deadline + COMMAND_GRACE_SECONDS`, and returns the one JSON object it wrote.
-- `source_result` maps the engine's output to a run result: the counts, and the unproven sites by
-  file and line. The engine's message is shown only for a rejected recipe or a failed build.
+- `source_result` maps the engine's output to a run result: the counts and the unproven sites.
 
-Used by app.py (`grep -n verifier app.py`): `verify` uses `FormaVerifier` and `error_result`; `verify_source` uses
-`extract_source`, `run_private`, `source_result`, `error_result`, `ENGINE_ERROR`, `SourceRejected` and
-`PrivateCommandFailed`.
+Used by app.py's `verify` and `verify_source` (`grep -n verifier app.py`).
 NOTE. `filter="data"` needs Python 3.12 or later; the Dockerfile has 3.13.
 NOTE. Output outside the engine's schema 1 is an engine error, never a partial result.
 """

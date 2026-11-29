@@ -1,21 +1,12 @@
-"""Tests for the worker's source flow: safe extraction, the flow choice and the engine call.
+"""Tests for the worker's source flow: extraction, the flow choice, the engine call and the alert.
 
-What they check:
-- `extract_source` on real GitHub tarballs, fetched once through `app.fetch` from codeload:
-  madler/zlib at a28e8d5 (275 files, no links) extracts in full; the same archive over the entry,
-  size or download cap is refused with a plain reason; libexpat/libexpat at 3050ac8, whose
-  `README.md` is a symlink, is refused and nothing is extracted.
-- `verify`'s flow choice, with `snapshot` and `commit_archive` replaced: a recipe takes the source
-  flow, only `vir.json` the VIR flow, neither is skipped; the pilot gate applies to both.
-- The dashboard records an unproven run's alert as "Disabled" when no recipient or key is set,
-  rather than crashing its worker thread.
-- The engine call through a fake `formallabs-verify` for every status, a crash, bad output, a
-  hang and a runtime without the command. Its arguments hold `--deadline`, its environment only
-  the allowlist, and its scratch directory and process group are gone afterwards.
+- Extraction uses real GitHub tarballs from codeload: madler/zlib at a28e8d5 (no links) and
+  libexpat/libexpat at 3050ac8 (`README.md` is a symlink); the caps are lowered as parameters.
+- The flow choice, the pilot gate, every engine status, the engine's environment and the alert
+  use a fake `formallabs-verify` and replaced GitHub calls.
 
-NOTE. The fake engine and the replaced GitHub calls are provisional stand-ins; the tarballs are
-      real. Each run makes three codeload downloads, one of them cut at 1 MiB
-      (`python3 -m unittest discover -s tests`).
+NOTE. The fake engine and the replaced calls are provisional stand-ins. Each run downloads three
+      archives from codeload, one of them cut at 1 MiB.
 """
 import io
 import json

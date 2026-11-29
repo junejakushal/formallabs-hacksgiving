@@ -1,17 +1,13 @@
-"""FormalLabs: the dashboard on a Fly Machine and the worker on a Fly Sprite, in one file.
+"""FormalLabs: the dashboard (Fly Machine) and the worker (Fly Sprite), in one file.
 
-What it does:
-- Dashboard (default mode): takes runs from GitHub Actions (OIDC or a CI key), dispatches each to
-  the worker with a per-repository GitHub App token, and stores and shows the verdict and events.
-- Worker (`FORMALLABS_WORKER_ONLY=1`): `/internal/verify` reads the pushed commit. With a build
-  recipe (`.formallabs/build.json`) it downloads the commit's source and runs forma's private
-  engine on it; with only `.formallabs/vir.json` it proves that artifact (the pilot flow); with
-  neither the run is skipped.
+- Dashboard (default): takes runs from GitHub Actions, dispatches each to the worker with a
+  per-repository App token, and stores and serves the verdicts and events.
+- Worker (`FORMALLABS_WORKER_ONLY=1`): `/internal/verify` runs forma's private engine on the
+  pushed commit's source when it has `.formallabs/build.json`, proves `.formallabs/vir.json` when
+  it has only that, and skips it otherwise.
 
-NOTE. The private commands live under `FORMALLABS_FORMA_ROOT/bin`. This file never reads that
-      checkout; verifier.py runs them.
-NOTE. `FORMALLABS_LOCAL_FIXTURE=1` reads the commit from the worker's working directory, a local
-      git clone, instead of from GitHub.
+NOTE. The private commands live under `FORMALLABS_FORMA_ROOT/bin`; verifier.py runs them.
+NOTE. `FORMALLABS_LOCAL_FIXTURE=1` reads the commit from the worker's working directory.
 """
 import base64
 import hashlib
