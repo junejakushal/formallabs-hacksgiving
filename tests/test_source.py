@@ -190,8 +190,8 @@ class SourceFlow(unittest.TestCase):
         agent_command.chmod(0o755)
         self.enterContext(mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_API_KEY": "placeholder"}))
         self.enterContext(mock.patch.object(app, "WORKER_KEY", "worker_secret"))
-        body = self.investigate_unproven_run(stdout=json.dumps({"status": "failed", "report": "Not reproduced.", "findings": []}))
-        self.assertEqual((body["status"], body["report"], body["details"]), ("failed", "Not reproduced.", {"findings": []}))
+        body = self.investigate_unproven_run(stdout=json.dumps({"status": "failed", "report": "Not reproduced.", "findings": [], "investigation": []}))
+        self.assertEqual((body["status"], body["report"], body["details"]), ("failed", "Not reproduced.", {"findings": [], "investigation": []}))
         recorded_call = json.loads((self.root / "bin" / "call.json").read_text())
         job = recorded_call["job"]
         self.assertEqual((recorded_call["argv"][0], recorded_call["argv"][2]), ("--job", "--deadline"))
@@ -207,7 +207,7 @@ class SourceFlow(unittest.TestCase):
         agent_command = self.root / "bin" / "formallabs-investigate"
         agent_command.write_text(FAKE_ENGINE_SCRIPT)
         agent_command.chmod(0o755)
-        body = self.investigate_unproven_run(stdout=json.dumps({"status": "ready", "report": "Text.", "findings": [{"line": "9"}]}))
+        body = self.investigate_unproven_run(stdout=json.dumps({"status": "ready", "report": "Text.", "findings": [{"line": "9"}], "investigation": []}))
         self.assertEqual((body["status"], body["report"], body["details"]), ("ready", "Text.", None))
 
     def test_engine_call_is_scrubbed_and_cleaned_up(self):

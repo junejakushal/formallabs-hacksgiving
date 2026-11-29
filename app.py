@@ -354,8 +354,8 @@ def checked(value, shape):
 def report_details(agent_output):
     """The structured copy of the agent's output, checked against REPORT_DETAILS_SHAPE and REPORT_DETAILS_LIMIT."""
     details = checked(agent_output, REPORT_DETAILS_SHAPE)
-    if len(json.dumps(details)) > REPORT_DETAILS_LIMIT:
-        raise ValueError(f"the report's structured copy is over {REPORT_DETAILS_LIMIT >> 10} KiB")
+    if not {"findings", "investigation"} <= details.keys() or len(json.dumps(details)) > REPORT_DETAILS_LIMIT:
+        raise ValueError(f"the report's structured copy lacks its findings or investigation, or is over {REPORT_DETAILS_LIMIT >> 10} KiB")
     return details
 
 
