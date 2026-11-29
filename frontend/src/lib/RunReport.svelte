@@ -25,7 +25,7 @@
   const ANALYSIS_FIELDS = [['To prove', 'obligation'], ['The code', 'code'], ['Path', 'path'], ['Why', 'cause_detail']];
   // The banner's headline when there is no structured copy, by report status
   const STATE_HEADLINES = { investigating: 'Investigating the failed proofs', skipped: 'Investigation skipped',
-    'timed out': 'No investigation report', failed: 'The investigation failed', ready: 'The investigation finished' };
+    'timed out': 'No investigation report', failed: 'The investigation failed', ready: 'Investigation report' };
   const HEX_ROW_BYTES = 8; // a hexdump row with its ASCII still fits a phone's width
   const findings = $derived(details?.findings ?? []);
   const confirmed = $derived(findings.filter((finding) => finding.verdict === 'confirmed'));
@@ -58,7 +58,7 @@
   let copiedHex = $state('');
   let nowMilliseconds = $state(Date.now());
   const reportStatusNote = $derived(status === 'ready' ? "This run's worker sent the report without its structured copy, so it is "
-    + 'shown below as the agent wrote it.' : placeholder);
+    + 'shown below as written.' : placeholder);
   const elapsedSinceProofs = $derived(status === 'investigating' && investigationStartedAt
     ? formatDuration(Math.max(0, nowMilliseconds - Date.parse(investigationStartedAt)) / 1000) : null);
 
@@ -176,7 +176,7 @@
       <p class="note">No PoC input was confirmed by a sanitizer report. A failed proof without one is not a bug, and not a proof of safety.{status === 'failed' ? ' The investigation stopped early; the raw report says why.' : ''}</p>
     {/if}
     {#if !details && reportSummaryParagraph}
-      <blockquote class="report-summary"><p class="panel-label">From the agent's report</p><p>{@render inline(reportSummaryParagraph.parts)}</p></blockquote>
+      <blockquote class="report-summary"><p class="panel-label">From the report</p><p>{@render inline(reportSummaryParagraph.parts)}</p></blockquote>
     {/if}
     {#if funnel.length}
       <div class="decisive">
@@ -304,8 +304,8 @@
     <details open={status === 'failed'}><summary>Raw report (source)</summary>
       <div class="model-panel raw"><p class="panel-label">{@render modelMark()}The agent's report as it wrote it; its model's text is not checked</p>{@render markdown(report ?? '', 4)}</div></details>
   {:else if report}
-    <details open><summary>The agent's report</summary>
-      <div class="model-panel"><p class="panel-label">{@render modelMark()}The agent's report; its model's text is not checked</p>{@render markdown(report, 4)}</div></details>
+    <details open><summary>The report as written</summary>
+      <div class="model-panel"><p class="panel-label">{@render modelMark()}The report as written; any model's text in it is not checked</p>{@render markdown(report, 4)}</div></details>
   {:else if status === 'investigating'}
     <div class="placeholder"><p>Results will appear here: confirmed bugs with their PoC and patch, then every failed proof.</p></div>
   {/if}
