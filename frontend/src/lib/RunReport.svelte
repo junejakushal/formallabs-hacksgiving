@@ -18,7 +18,7 @@
   let { details, report, status, placeholder, unprovenCount, investigationStartedAt } = $props();
   const CHECK_LABELS = {
     scope: "It changes only the recipe's sources, within the patch size cap",
-    builds: 'The patched project builds',
+    builds: 'The harness builds from the patched sources',
     poc: 'The PoC no longer triggers a sanitizer report',
     engine: 'The verifier no longer lists the site, and lists no new one'
   };
