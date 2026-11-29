@@ -295,7 +295,7 @@ def process(run):
         emit(result["summary"])
     should_notify = result.get("flagged") and (not ALERT_REPO_ID or run["repo_id"] == ALERT_REPO_ID or run["repo_id"] is not None)
     recipient = resolve_recipient(dict(run), gh_token) if should_notify else ""
-    notification = notify(run, recipient) if should_notify else "Not needed"
+    notification = notify(dict(run), recipient) if should_notify else "Not needed"
     with db() as conn:
         conn.execute("UPDATE runs SET status=?, finished=?, result=?, notification=? WHERE id=?",
                      (status, now(), json.dumps(result), notification, run["id"]))

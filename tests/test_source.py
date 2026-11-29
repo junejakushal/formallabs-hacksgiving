@@ -7,6 +7,8 @@ What they check:
   `README.md` is a symlink, is refused and nothing is extracted.
 - `verify`'s flow choice, with `snapshot` and `commit_archive` replaced: a recipe takes the source
   flow, only `vir.json` the VIR flow, neither is skipped; the pilot gate applies to both.
+- The dashboard records an unproven run's alert as "Disabled" when no recipient or key is set,
+  rather than crashing its worker thread.
 - The engine call through a fake `formallabs-verify` for every status, a crash, bad output, a
   hang and a runtime without the command. Its arguments hold `--deadline`, its environment only
   the allowlist, and its scratch directory and process group are gone afterwards.
@@ -16,6 +18,7 @@ NOTE. The fake engine and the replaced GitHub calls are provisional stand-ins; t
 """
 import io
 import json
+import os
 import sys
 import tarfile
 import tempfile
@@ -178,6 +181,26 @@ class SourceFlow(unittest.TestCase):
         # The engine's child was killed with its group: gone, or a zombie awaiting its reaper.
         stat = Path(f"/proc/{call['child']}/stat")
         self.assertTrue(not stat.exists() or stat.read_text().split(") ")[1][0] == "Z")
+
+
+class Dashboard(unittest.TestCase):
+    def test_unproven_run_without_a_recipient_is_recorded(self):
+        unproven = {"engine": "Forma SMT", "flagged": True, "verdict": "Unproven", "summary": "1 unproven."}
+        patches = {"DB": str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "runs.sqlite"),
+                   "WORKER_URL": "", "verify": lambda run, emit: unproven}
+        for name, value in patches.items():
+            self.enterContext(mock.patch.object(app, name, value))
+        self.enterContext(mock.patch.object(app.github, "commit_email", lambda repo, sha, token: None))
+        self.enterContext(mock.patch.dict(os.environ, {"RESEND_API_KEY": "", "RESEND_TO": ""}))
+        app.init()
+        with app.db() as conn:
+            conn.execute("INSERT INTO runs(id,repo,ref,sha,job,attempt,status) VALUES (?,?,?,?,1,1,'running')",
+                         ("a" * 24, app.REPO, "refs/heads/main", "b" * 40))
+            run = conn.execute("SELECT * FROM runs").fetchone()
+        app.process(run)
+        with app.db() as conn:
+            self.assertEqual(tuple(conn.execute("SELECT status, notification FROM runs").fetchone()),
+                             ("completed", "Disabled"))
 
 
 if __name__ == "__main__":
