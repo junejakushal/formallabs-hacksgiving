@@ -100,9 +100,9 @@ class SourceFlow(unittest.TestCase):
     def fake_vir_verifier(self, root, revision):
         return mock.Mock(verify=lambda run, files, emit: {"vir": files[app.VIR]})
 
-    def verify(self, run=None, **behaviour):
+    def verify(self, run_id=None, **behaviour):
         (self.root / "bin" / "behaviour.json").write_text(json.dumps(behaviour))
-        return app.verify({**self.submitted_run, **({"run": run} if run else {})}, lambda message: None)
+        return app.verify({**self.submitted_run, **({"run": run_id} if run_id else {})}, lambda message: None)
 
     def test_download_cap_refuses_the_real_tarball(self):
         app.commit_archive = lambda run: app.fetch(ZLIB_ARCHIVE_URL, timeout=60, max_bytes=app.SOURCE_ARCHIVE_LIMIT)
@@ -161,17 +161,18 @@ class SourceFlow(unittest.TestCase):
 
     def investigate_unproven_run(self, **agent_behaviour):
         """Verify a dispatched run with one unproven site, then run its queued investigation; returns the post."""
-        posted = []
-        self.enterContext(mock.patch.object(app, "request", lambda *arguments, **options: posted.append(arguments)))
+        posted_requests = []
+        self.enterContext(mock.patch.object(app, "request",
+                                            lambda *arguments, **options: posted_requests.append(arguments)))
         result = self.verify(stdout=engine_output(counts=(3, 1, 0), unproven=[{**UNPROVEN_SITE, "solver_ms": 5}]),
-                             run="c" * 24)
-        queued_item = app.INVESTIGATIONS.get_nowait()
-        self.assertEqual((result["report"], queued_item["unproven"]), ("investigating", [UNPROVEN_SITE]))
-        self.assertTrue((queued_item["source_tree"] / "zlib.h").is_file())  # the tree outlives the verdict
+                             run_id="c" * 24)
+        queued_investigation = app.INVESTIGATION_QUEUE.get_nowait()
+        self.assertEqual((result["report"], queued_investigation["unproven"]), ("investigating", [UNPROVEN_SITE]))
+        self.assertTrue((queued_investigation["source_tree"] / "zlib.h").is_file())  # the tree outlives the verdict
         (self.root / "bin" / "behaviour.json").write_text(json.dumps(agent_behaviour))
-        app.run_investigation(queued_item)
-        self.assertFalse(queued_item["work_directory"].exists())
-        url, body, headers = posted[0]
+        app.run_investigation(queued_investigation)
+        self.assertFalse(queued_investigation["work_directory"].exists())
+        url, body, headers = posted_requests[0]
         self.assertEqual((url, body["run"], headers), (f"{app.BASE}/internal/report", "c" * 24,
                                                          {"Authorization": f"Bearer {app.WORKER_KEY}"}))
         return body
@@ -183,9 +184,9 @@ class SourceFlow(unittest.TestCase):
         self.assertTrue(body["report"].startswith("No investigation agent is installed on this worker."))
 
     def test_agent_gets_the_job_and_no_secrets(self):
-        agent = self.root / "bin" / "formallabs-investigate"
-        agent.write_text(FAKE_ENGINE_SCRIPT)
-        agent.chmod(0o755)
+        agent_command = self.root / "bin" / "formallabs-investigate"
+        agent_command.write_text(FAKE_ENGINE_SCRIPT)
+        agent_command.chmod(0o755)
         self.enterContext(mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}))
         self.enterContext(mock.patch.object(app, "WORKER_KEY", "worker_secret"))
         body = self.investigate_unproven_run(stdout=json.dumps({"status": "failed", "report": "Not reproduced.", "findings": []}))

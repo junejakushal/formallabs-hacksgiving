@@ -66,12 +66,12 @@ RECIPE = ".formallabs/build.json"
 RECIPE_LIMIT = 64 * 1024
 SOURCE_ARCHIVE_LIMIT = 64 * 1024 ** 2
 ENGINE_DEADLINE_SECONDS = 25  # with the engine's grace, the call ends well inside the dashboard's 50 s wait
-RUN_ID = re.compile(r"[a-f0-9]{24}")
+RUN_ID_PATTERN = re.compile(r"[a-f0-9]{24}")
 REPORT_LIMIT = 64 * 1024  # UTF-8 bytes of one report
 REPORT_BODY_LIMIT = 128 * 1024  # the /internal/report request body
 REPORT_WAIT_SECONDS = 45 * 60  # a report not back this long after the verdict is marked timed out
 INVESTIGATION_BUDGET_SECONDS = 40 * 60  # from the verdict, so the report is posted before the dashboard stops waiting
-INVESTIGATIONS = queue.Queue(maxsize=4)  # waiting investigations; a run beyond them is skipped
+INVESTIGATION_QUEUE = queue.Queue(maxsize=4)  # waiting investigations; a run beyond them is skipped
 SPRITE_API_SOCKET = Path("/.sprite/api.sock")
 HOLD_REFRESH_SECONDS = 60
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
@@ -189,36 +189,36 @@ def notify(run, recipient=None):
         return "Delivery failed"
 
 
-def sprite_task(method, name, body=None):
+def call_tasks_api(http_method, task_name, request_body=None):
     """One Tasks API call on the Sprite's own socket. curl prints a failure to the service log."""
-    arguments = ["curl", "-fsS", "--max-time", "5", "--unix-socket", str(SPRITE_API_SOCKET), "-X", method,
-                 "-o", os.devnull, f"http://sprite/v1/tasks/{name}"]
-    if body is not None:
-        arguments += ["-H", "Content-Type: application/json", "-d", json.dumps(body)]
+    arguments = ["curl", "-fsS", "--max-time", "5", "--unix-socket", str(SPRITE_API_SOCKET), "-X", http_method,
+                 "-o", os.devnull, f"http://sprite/v1/tasks/{task_name}"]
+    if request_body is not None:
+        arguments += ["-H", "Content-Type: application/json", "-d", json.dumps(request_body)]
     subprocess.run(arguments, stdin=subprocess.DEVNULL, check=False)
 
 
 @contextmanager
-def held(name):
+def held(task_name):
     """Keep the Sprite awake for the block: a Tasks API task, renewed every minute and deleted afterwards."""
     if not SPRITE_API_SOCKET.exists():  # not on a Sprite
         yield
         return
-    released = threading.Event()
+    release_requested = threading.Event()
 
-    def renew():
-        while not released.wait(HOLD_REFRESH_SECONDS):
-            sprite_task("PUT", name, {"expire": "5m"})  # PUT creates the task or renews its expiry
+    def renew_task():
+        while not release_requested.wait(HOLD_REFRESH_SECONDS):
+            call_tasks_api("PUT", task_name, {"expire": "5m"})  # PUT creates the task or renews its expiry
 
-    sprite_task("PUT", name, {"expire": "5m"})
-    renewer = threading.Thread(target=renew, daemon=True)
-    renewer.start()
+    call_tasks_api("PUT", task_name, {"expire": "5m"})
+    renewal_thread = threading.Thread(target=renew_task, daemon=True)
+    renewal_thread.start()
     try:
         yield
     finally:
-        released.set()
-        renewer.join()
-        sprite_task("DELETE", name)
+        release_requested.set()
+        renewal_thread.join()
+        call_tasks_api("DELETE", task_name)
 
 
 def commit_archive(run):
@@ -242,11 +242,11 @@ def engine_environment(work_directory):
             "HOME": scratch_directory, "TMPDIR": scratch_directory}
 
 
-def verify_source(run, emit, recipe):
+def verify_source(run, emit, recipe_bytes):
     """Prove the commit's sources with forma's private engine, from its build recipe (the probed bytes)."""
     work_directory = Path(tempfile.mkdtemp(prefix="formallabs-"))  # holds archive/ (the tree) and tmp/ (scratch)
     (work_directory / "tmp").mkdir()
-    queued = False
+    investigation_queued = False
     try:
         emit("Downloading the commit's source")
         try:
@@ -261,10 +261,11 @@ def verify_source(run, emit, recipe):
                                              work_directory / "tmp")
         result = verifier.source_result(engine_output, FORMA_REVISION)
         if result.get("flagged") and "run" in run:  # a dispatched run with unproven sites gets a report
-            result["report"] = queue_investigation(run, recipe, source_tree, verifier.unproven_sites(engine_output),
-                                                   work_directory)
-            queued = result["report"] == "investigating"  # the queued item now owns the work directory
-            emit("Investigation queued" if queued else "Investigation skipped: the worker's queue is full")
+            result["report"] = queue_investigation(run, recipe_bytes, source_tree,
+                                                   verifier.unproven_sites(engine_output), work_directory)
+            investigation_queued = result["report"] == "investigating"  # the queued item now owns the work directory
+            emit("Investigation queued" if investigation_queued
+                 else "Investigation skipped: the worker's queue is full")
         return result
     except verifier.SourceRejected as error:
         return verifier.error_result(str(error), FORMA_REVISION)
@@ -272,16 +273,16 @@ def verify_source(run, emit, recipe):
         print(f"Forma engine failed for {run['repo']}@{run['sha']}: {error}", file=sys.stderr)
         return verifier.error_result(verifier.ENGINE_ERROR, FORMA_REVISION)
     finally:
-        if not queued:
+        if not investigation_queued:
             shutil.rmtree(work_directory)
 
 
-def queue_investigation(run, recipe, source_tree, unproven, work_directory):
+def queue_investigation(run, recipe_bytes, source_tree, unproven_sites, work_directory):
     """Queue the agent's investigation of a run's unproven sites; "investigating", or "skipped" when full."""
     try:
-        INVESTIGATIONS.put_nowait({"run": run["run"], "repo": run["repo"], "sha": run["sha"], "recipe": recipe,
-                                   "source_tree": source_tree, "unproven": unproven, "work_directory": work_directory,
-                                   "queued": time.monotonic()})
+        INVESTIGATION_QUEUE.put_nowait({"run": run["run"], "repo": run["repo"], "sha": run["sha"],
+                                        "recipe": recipe_bytes, "source_tree": source_tree, "unproven": unproven_sites,
+                                        "work_directory": work_directory, "queued_at": time.monotonic()})
     except queue.Full:
         return "skipped"
     return "investigating"
@@ -290,73 +291,77 @@ def queue_investigation(run, recipe, source_tree, unproven, work_directory):
 def agent_environment(work_directory):
     """The agent's environment: the engine's allowlist, the real HOME (Claude Code's login) and the model endpoint."""
     environment = {**engine_environment(work_directory), "HOME": os.environ.get("HOME", "")}
-    for name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"):  # passed only when the service sets them
-        if name in os.environ:
-            environment[name] = os.environ[name]
+    for variable_name in ("ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY"):  # passed only when the service sets them
+        if variable_name in os.environ:
+            environment[variable_name] = os.environ[variable_name]
     return environment
 
 
-def unproven_report(unproven):
+def unproven_report(unproven_sites):
     """The report when the runtime has no agent: the engine's unproven list, labelled as such."""
-    lines = ["No investigation agent is installed on this worker. This report is the engine's list of unproven "
-             "obligations, not an investigation. An unproven obligation is not a confirmed bug.", ""]
-    lines += [f"- {site['file']}:{site['line']} in {site['function']}: {site['kind']}. {site['detail']}" for site in unproven]
-    return "\n".join(lines)
+    report_lines = ["No investigation agent is installed on this worker. This report is the engine's list of "
+                    "unproven obligations, not an investigation. An unproven obligation is not a confirmed bug.", ""]
+    report_lines += [f"- {site['file']}:{site['line']} in {site['function']}: {site['kind']}. {site['detail']}"
+                     for site in unproven_sites]
+    return "\n".join(report_lines)
 
 
-def investigate(item):
+def investigate(investigation):
     """Run the private agent on one queued run; returns (status, report)."""
-    command = Path(FORMA_ROOT, "bin", "formallabs-investigate")
-    if not command.exists():
-        return "ready", unproven_report(item["unproven"])
-    deadline = int(INVESTIGATION_BUDGET_SECONDS - (time.monotonic() - item["queued"]))  # time left since the verdict
-    if deadline <= 0:
+    agent_command = Path(FORMA_ROOT, "bin", "formallabs-investigate")
+    if not agent_command.exists():
+        return "ready", unproven_report(investigation["unproven"])
+    # The time left of the budget, which started at the verdict, when the investigation was queued.
+    remaining_seconds = int(INVESTIGATION_BUDGET_SECONDS - (time.monotonic() - investigation["queued_at"]))
+    if remaining_seconds <= 0:
         return "failed", "The investigation waited too long in the worker's queue to start."
     try:
-        job_file = item["work_directory"] / "job.json"
+        job_file = investigation["work_directory"] / "job.json"
         job_file.write_text(json.dumps({
-            "repo": item["repo"], "sha": item["sha"], "recipe": json.loads(item["recipe"]),
-            "source_dir": str(item["source_tree"]), "unproven": item["unproven"], "deadline_s": deadline}))
-        outcome = verifier.run_private(command, ["--job", str(job_file)], deadline,
-                                       agent_environment(item["work_directory"]), item["work_directory"] / "tmp")
-        if outcome.get("status") not in ("ready", "failed") or not isinstance(outcome.get("report"), str):
-            raise verifier.PrivateCommandFailed(f"{command.name} wrote no status and report")
-        return outcome["status"], outcome["report"]
+            "repo": investigation["repo"], "sha": investigation["sha"], "recipe": json.loads(investigation["recipe"]),
+            "source_dir": str(investigation["source_tree"]), "unproven": investigation["unproven"],
+            "deadline_s": remaining_seconds}))
+        agent_output = verifier.run_private(agent_command, ["--job", str(job_file)], remaining_seconds,
+                                            agent_environment(investigation["work_directory"]),
+                                            investigation["work_directory"] / "tmp")
+        if agent_output.get("status") not in ("ready", "failed") or not isinstance(agent_output.get("report"), str):
+            raise verifier.PrivateCommandFailed(f"{agent_command.name} wrote no status and report")
+        return agent_output["status"], agent_output["report"]
     except (verifier.PrivateCommandFailed, OSError, ValueError) as error:
-        print(f"Investigation failed for {item['repo']}@{item['sha']}: {error}", file=sys.stderr)
+        print(f"Investigation failed for {investigation['repo']}@{investigation['sha']}: {error}", file=sys.stderr)
         return "failed", "The investigation could not finish."
 
 
 def post_report(run_id, status, report):
     """Post a report to the dashboard, cut so that it fits REPORT_LIMIT as sent: JSON with non-ASCII escaped."""
     if len(json.dumps(report)) > REPORT_LIMIT:  # the escaped form is never shorter than the UTF-8 one
-        note = "\n\n(Report cut to fit 64 KiB.)"
-        budget, size = REPORT_LIMIT - len(json.dumps(note)), 0
+        cut_notice = "\n\n(Report cut to fit 64 KiB.)"
+        escaped_budget, escaped_size = REPORT_LIMIT - len(json.dumps(cut_notice)), 0
         for index, character in enumerate(report):
-            size += len(json.dumps(character)) - 2  # the character's escaped length, without the quotes
-            if size > budget:
-                report = report[:index] + note
+            escaped_size += len(json.dumps(character)) - 2  # the character's escaped length, without the quotes
+            if escaped_size > escaped_budget:
+                report = report[:index] + cut_notice
                 break
     request(f"{BASE}/internal/report", {"run": run_id, "status": status, "report": report},
             {"Authorization": f"Bearer {WORKER_KEY}"}, timeout=20)
 
 
-def run_investigation(item):
+def run_investigation(investigation):
     """Investigate one queued run under a Sprite hold, remove its tree, and post its report."""
     try:
         with held("formallabs-investigation"):
             try:
-                status, report = investigate(item)
+                status, report = investigate(investigation)
             finally:
-                shutil.rmtree(item["work_directory"])
-        post_report(item["run"], status, report)
+                shutil.rmtree(investigation["work_directory"])
+        post_report(investigation["run"], status, report)
     except Exception:  # keep serving the queue; the dashboard marks this run's report timed out
         traceback.print_exc()
 
 
 def investigator():
     while True:
-        run_investigation(INVESTIGATIONS.get())
+        run_investigation(INVESTIGATION_QUEUE.get())
 
 
 def verify(run, emit):
@@ -392,7 +397,7 @@ def process(run):
 
     status = "completed"
     gh_token = None
-    report = None
+    report_status = None
     try:
         if WORKER_URL:
             emit("Dispatching verification to Fly Sprite")
@@ -406,7 +411,7 @@ def process(run):
             for message in response["events"]:
                 emit(message)
             result = response["result"]
-            report = response.get("report") if response.get("report") in ("investigating", "skipped") else None
+            report_status = response.get("report") if response.get("report") in ("investigating", "skipped") else None
         else:
             result = verify(dict(run), emit)
         if result.get("input_error"):
@@ -425,10 +430,10 @@ def process(run):
     recipient = resolve_recipient(dict(run), gh_token) if should_notify else ""
     notification = notify(dict(run), recipient) if should_notify else "Not needed"
     with db() as conn:
-        # A report can arrive before this update (see report_post); never overwrite the status it set.
+        # A report can arrive before this update (see receive_report); never overwrite the status it set.
         conn.execute("UPDATE runs SET status=?, finished=?, result=?, notification=?, "
                      "report_status=COALESCE(report_status, ?) WHERE id=?",
-                     (status, now(), json.dumps(result), notification, report, run["id"]))
+                     (status, now(), json.dumps(result), notification, report_status, run["id"]))
         event(conn, run["id"], f"Notification: {notification}")
 
 
@@ -529,10 +534,11 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
         self.wfile.write(data)
         return True
 
-    def serialize_run(self, row, repo_name=None, report=False):
+    def serialize_run(self, row, repo_name=None, include_report=False):
         res = json.loads(row["result"] or "null")
         return {
-            **{column: value for column, value in dict(row).items() if report or column != "report"},  # text on the run page only
+            # The report's text goes to the run page only, not to the runs list.
+            **{column: value for column, value in dict(row).items() if include_report or column != "report"},
             "repo": repo_name or row["repo"],
             "result": res,
             "duration": duration(row),
@@ -612,7 +618,7 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
                 return self.reply(404, {"error": "Run not found"})
             repo_name = gh_repos.get(run["repo_id"])
             events = [dict(e) for e in conn.execute("SELECT time, message FROM events WHERE run=? ORDER BY id", (run_id,)).fetchall()]
-            return self.reply(200, {"run": self.serialize_run(run, repo_name, report=True), "events": events})
+            return self.reply(200, {"run": self.serialize_run(run, repo_name, include_report=True), "events": events})
 
     def key(self, conn):
         token = self.headers.get("Authorization", "").removeprefix("Bearer ")
@@ -856,24 +862,25 @@ jobs:
         WAKE.set()
         self.reply(200 if row else 202, {"id": run_id, "poll_token": token})
 
-    def report_post(self, raw):
+    def receive_report(self, raw):
         """Store a report the worker posts back, only for a run awaiting one."""
         authorization = self.headers.get("Authorization", "").encode()
         if not hmac.compare_digest(authorization, f"Bearer {WORKER_KEY}".encode()):
             return self.reply(401, {"error": "Invalid worker key"})
         try:
-            data = json.loads(raw)
-            run_id, status, report = data["run"], data["status"], data["report"]
-            if not (RUN_ID.fullmatch(run_id) and status in ("ready", "failed")
+            submission = json.loads(raw)
+            run_id, status, report = submission["run"], submission["status"], submission["report"]
+            if not (RUN_ID_PATTERN.fullmatch(run_id) and status in ("ready", "failed")
                     and isinstance(report, str) and len(report.encode()) <= REPORT_LIMIT):
                 raise ValueError()
         except (TypeError, ValueError, KeyError):
             return self.reply(400, {"error": "Invalid report"})
         with db() as conn:
             # A run still awaiting its verdict counts too: the worker may post before process() records it.
-            updated = conn.execute("UPDATE runs SET report=?, report_status=? WHERE id=? AND (report_status='investigating'"
-                                   " OR (status='running' AND report_status IS NULL))", (report, status, run_id)).rowcount
-            if not updated:
+            updated_rows = conn.execute("UPDATE runs SET report=?, report_status=? WHERE id=? AND "
+                                        "(report_status='investigating' OR (status='running' AND report_status IS NULL))",
+                                        (report, status, run_id)).rowcount
+            if not updated_rows:
                 if conn.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone():
                     return self.reply(409, {"error": "Run is not awaiting a report"})
                 return self.reply(404, {"error": "Run not found"})
@@ -903,7 +910,8 @@ jobs:
                 return self.reply(401, {"error": "Invalid worker key"})
             try:
                 data = json.loads(raw)
-                if (not RUN_ID.fullmatch(data["run"]) or not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", data["repo"])
+                if (not RUN_ID_PATTERN.fullmatch(data["run"])
+                        or not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", data["repo"])
                         or not re.fullmatch(r"[a-f0-9]{40}", data["sha"])
                         or (data["repo"] != REPO and not data.get("github_token"))):
                     raise ValueError()
@@ -914,10 +922,10 @@ jobs:
                 result = verify(data, events.append)
             except Exception:
                 return self.reply(502, {"error": "Sprite could not retrieve or verify the fixture"})
-            report = result.pop("report", None)  # verify_source's note of a queued investigation
-            return self.reply(200, {"result": result, "events": events, "report": report})
+            report_status = result.pop("report", None)  # verify_source's note of a queued investigation
+            return self.reply(200, {"result": result, "events": events, "report": report_status})
         if self.path == "/internal/report" and WORKER_KEY:
-            return self.report_post(raw)
+            return self.receive_report(raw)
         if github.ENABLED and self.path == "/api/ci/runs":
             return self.oidc_submit()
         if self.path == "/api/ui/keys":
