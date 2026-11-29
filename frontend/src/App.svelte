@@ -471,8 +471,8 @@
                   <p>{selectedRun.result?.summary || 'Waiting for verification results…'}</p>
                 </div>
                 {#if selectedRun.result?.evidence?.[0]?.file}
-                  <!-- Collapsed under an investigation report, which already shows these sites -->
-                  <details class="evidence-details" open={!selectedRun.report_status}>
+                  <!-- Folded only under the investigation's structured copy, which lists these sites; open otherwise, as their only full list -->
+                  <details class="evidence-details" open={!selectedRun.report_details}>
                   <summary>Show {selectedRun.result.evidence.length} unproven {selectedRun.result.evidence.length === 1 ? 'site' : 'sites'}</summary>
                   <table class="data-table compact-table evidence-table">
                     <thead><tr><th>Unproven at</th><th>Function</th></tr></thead>
