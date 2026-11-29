@@ -109,9 +109,11 @@ def init():
         conn.execute("UPDATE runs SET status='queued', started=NULL WHERE status='running'")
 
 
-def fetch(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024):
+def fetch(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024, unredirected_headers=None):
     payload = json.dumps(data).encode() if data is not None else None
     req = Request(url, data=payload, headers={"Content-Type": "application/json", **(headers or {})})
+    for name, value in (unredirected_headers or {}).items():
+        req.add_unredirected_header(name, value)  # sent to this URL only, never on to a redirect's target
     with urlopen(req, timeout=timeout) as response:
         body = response.read(max_bytes + 1)
     if len(body) > max_bytes:
@@ -186,9 +188,9 @@ def hold(method):
 def commit_archive(run):
     """The commit's source as a gzipped tarball, at the exact SHA."""
     if token := run.get("github_token"):
-        # GitHub answers with a redirect to codeload.github.com, which urllib follows.
+        # GitHub redirects to codeload.github.com; as with curl, the token goes to GitHub's API only.
         return fetch(f"{github.API}/repos/{run['repo']}/tarball/{run['sha']}", timeout=15,
-                     headers={"Authorization": f"Bearer {token}", "User-Agent": "FormalLabs/1.0"},
+                     headers={"User-Agent": "FormalLabs/1.0"}, unredirected_headers={"Authorization": f"Bearer {token}"},
                      max_bytes=SOURCE_ARCHIVE_LIMIT)
     archive = subprocess.run(["git", "archive", "--format=tar.gz", "--prefix=source/", run["sha"]],
                              capture_output=True, check=True, timeout=15).stdout
