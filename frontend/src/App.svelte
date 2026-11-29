@@ -67,8 +67,9 @@
     }
   }
 
-  async function openRunDetail(runId, pushHistory = true) {
-    loading = true;
+  // quiet: a background refresh of the open run, with no loading state and no scroll.
+  async function openRunDetail(runId, pushHistory = true, quiet = false) {
+    if (!quiet) loading = true;
     try {
       const res = await fetch(`/api/ui/runs/${runId}`, {
         credentials: 'same-origin'
@@ -86,10 +87,10 @@
           window.history.pushState({}, '', `/runs/${runId}`);
         }
         const el = document.getElementById('dashboard');
-        if (el) el.scrollIntoView({ behavior: 'smooth' });
+        if (el && !quiet) el.scrollIntoView({ behavior: 'smooth' });
       }
     } finally {
-      loading = false;
+      if (!quiet) loading = false;
     }
   }
 
@@ -147,7 +148,7 @@
         if (hasActive) {
           fetchDashboardState(true);
           if (activeSection === 'run-detail' && selectedRun) {
-            openRunDetail(selectedRun.id, false);
+            openRunDetail(selectedRun.id, false, true);
           }
         }
       }
