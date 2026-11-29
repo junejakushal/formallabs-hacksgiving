@@ -45,7 +45,7 @@ jobs:
                           verdict = {"skipped":"Skipped · No applicable verifier", "errored":"Runner error", "inconclusive":"Inconclusive",
                                      "completed":"Unproven" if status.get("flagged") else "Completed"}
                           summary.write((status.get("verdict") or verdict[status["status"]]) + "\n")
-                          for site in status.get("evidence", [])[:20]:
+                          for site in [entry for entry in status.get("evidence", []) if isinstance(entry, dict) and {"file", "line", "kind"} <= entry.keys()][:20]:
                               summary.write(f"- `{site['file']}:{site['line']}` {site['kind']}\n")
                           if status.get("flagged") and os.environ["FAIL_ON_FLAGGED"] == "true":
                               raise SystemExit(1)
