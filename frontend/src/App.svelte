@@ -131,6 +131,24 @@
     return run.status.charAt(0).toUpperCase() + run.status.slice(1);
   }
 
+  // The run page's headline badge once the investigation's structured copy is in: whether a sanitizer confirmed a bug
+  function investigationOutcome(run) {
+    const findings = run.report_details?.findings;
+    if (!findings) return null;
+    return findings.some((finding) => finding.verdict === 'confirmed') ? { label: 'Bug confirmed', tone: 'bug' } : { label: 'No bug confirmed', tone: 'none' };
+  }
+
+  // The engine's unproven sites by what may go wrong there, so that each explanation is shown once, above its sites
+  function sitesByDetail(evidence) {
+    const groups = new Map();
+    for (const site of evidence) {
+      const key = `${site.kind}\n${site.detail}`;
+      if (!groups.has(key)) groups.set(key, { kind: site.kind, detail: site.detail, sites: [] });
+      groups.get(key).sites.push(site);
+    }
+    return [...groups.values()];
+  }
+
   onMount(() => {
     const path = window.location.pathname;
     const runMatch = path.match(/^\/runs\/([a-f0-9]{24})$/);
@@ -355,11 +373,12 @@
                 target="_blank"
                 rel="noreferrer"
                 class="console-action-btn font-mono-code"
+                aria-label="Connect Repositories"
               >
-                + Connect Repositories
+                + <span class="action-label">Connect Repositories</span>
               </a>
-              <button class="console-action-btn font-mono-code" onclick={() => fetchDashboardState()}>
-                ↻ Refresh
+              <button class="console-action-btn font-mono-code" aria-label="Refresh" onclick={() => fetchDashboardState()}>
+                ↻ <span class="action-label">Refresh</span>
               </button>
             {:else if sessionChecked}
               <a href="/github/login" class="console-action-btn highlight font-mono-code">
@@ -389,34 +408,30 @@
                   <p class="detail-sub font-mono-code">
                     Run ID: {selectedRun.id} · Ref: {selectedRun.ref} · Job #{selectedRun.job} (Attempt {selectedRun.attempt})
                   </p>
+                  <p class="detail-sub font-mono-code">
+                    {selectedRun.result?.engine || 'Forma SMT'} {selectedRun.result?.revision || ''} · proof run {selectedRun.duration || '—'}
+                  </p>
                 </div>
                 <div class="detail-badges">
-                  <span class="status-badge {statusClass(selectedRun)}">
-                    <span class="pulse-dot"></span>
-                    {statusLabel(selectedRun)}
-                  </span>
+                  <!-- With an investigation, its outcome leads and the engine's verdict is a grey chip: unproven is not a bug -->
+                  {#if selectedRun.report_status}
+                    {@const outcome = investigationOutcome(selectedRun)}
+                    {#if outcome}<span class="outcome-pill {outcome.tone}">{outcome.label}</span>{/if}
+                    <span class="engine-chip font-mono-code">{selectedRun.result?.engine || 'Forma SMT'}: {statusLabel(selectedRun)}</span>
+                  {:else}
+                    <span class="status-badge {statusClass(selectedRun)}">
+                      <span class="pulse-dot"></span>
+                      {statusLabel(selectedRun)}
+                    </span>
+                  {/if}
                 </div>
-              </div>
-            </div>
-
-            <div class="detail-cards">
-              <div class="metric-box">
-                <span class="metric-label">VERIFICATION ENGINE</span>
-                <strong class="font-mono-code">{selectedRun.result?.engine || 'Forma SMT'} {selectedRun.result?.revision || ''}</strong>
-              </div>
-              <div class="metric-box">
-                <span class="metric-label">DURATION</span>
-                <strong class="font-mono-code">{selectedRun.duration || '—'}</strong>
-              </div>
-              <div class="metric-box">
-                <span class="metric-label">VERDICT</span>
-                <strong class="font-mono-code">{selectedRun.result?.verdict || selectedRun.status}</strong>
               </div>
             </div>
 
             {#if selectedRun.report_status}
               <RunReport details={selectedRun.report_details} report={selectedRun.report} status={selectedRun.report_status}
-                         placeholder={reportPlaceholder[selectedRun.report_status] || ''} />
+                         placeholder={reportPlaceholder[selectedRun.report_status] || ''}
+                         unproven={selectedRun.result?.obligations?.unproven} since={selectedRun.finished} />
             {/if}
 
             <div class="detail-split">
@@ -452,18 +467,16 @@
                   <p>{selectedRun.result?.summary || 'Waiting for verification results…'}</p>
                 </div>
                 {#if selectedRun.result?.evidence?.[0]?.file}
-                  <table class="data-table compact-table">
-                    <thead><tr><th>Unproven at</th><th>Kind</th><th>Function</th><th>Detail</th></tr></thead>
-                    <tbody>
-                      {#each selectedRun.result.evidence as site, index (index)}
-                        <tr>
-                          <td class="font-mono-code">{site.file}:{site.line}</td>
-                          <td>{site.kind}</td>
-                          <td class="font-mono-code">{site.function}</td>
-                          <td class="muted">{site.detail}</td>
-                        </tr>
-                      {/each}
-                    </tbody>
+                  <table class="data-table compact-table evidence-table">
+                    <thead><tr><th>Unproven at</th><th>Function</th></tr></thead>
+                    {#each sitesByDetail(selectedRun.result.evidence) as group, groupIndex (groupIndex)}
+                      <tbody>
+                        <tr><th colspan="2" scope="rowgroup">{group.kind} · {group.sites.length}<span class="muted">{` · ${group.detail}`}</span></th></tr>
+                        {#each group.sites as site, index (index)}
+                          <tr><td class="font-mono-code">{site.file}:{site.line}</td><td class="font-mono-code">{site.function}</td></tr>
+                        {/each}
+                      </tbody>
+                    {/each}
                   </table>
                 {:else}
                   <pre class="evidence-pre font-mono-code">{JSON.stringify(selectedRun.result?.evidence ?? selectedRun.result?.obligations ?? [], null, 2)}</pre>
@@ -545,7 +558,11 @@
           </div>
 
         {:else if !sessionChecked}
-          <div class="console-body"><p class="muted">Loading…</p></div>
+          <!-- Placeholder lines where the run's title, outcome and report will appear -->
+          <div class="console-body" aria-busy="true">
+            <p class="muted">Loading…</p>
+            <div class="loading-line"></div><div class="loading-line"></div><div class="loading-line"></div>
+          </div>
         {:else}
           <!-- GENERIC SETUP / GITHUB OIDC VIEW (Default when signed out) -->
           <div class="console-body setup-body">
@@ -1009,6 +1026,17 @@ jobs:
     cursor: pointer;
     transition: all 0.15s ease;
   }
+  @media (max-width: 640px) {
+    .action-label {
+      display: none; /* a phone keeps the icons, and each button its name for screen readers */
+    }
+    .window-dots {
+      display: none; /* decorative: without them the path and the actions keep one row */
+    }
+    .console-topbar {
+      padding: 12px 14px;
+    }
+  }
   .console-action-btn:hover {
     background: rgba(255, 255, 255, 0.1);
     border-color: rgba(255, 255, 255, 0.25);
@@ -1028,6 +1056,11 @@ jobs:
 
   .console-body {
     padding: 26px;
+  }
+  @media (max-width: 640px) {
+    .console-body {
+      padding: 18px 14px;
+    }
   }
 
   /* Auth Gate */
@@ -1173,40 +1206,74 @@ jobs:
     margin-bottom: 4px;
   }
   .detail-sub {
-    font-size: 12px;
-    color: var(--text-muted);
+    font-size: 12.5px;
+    color: var(--text-secondary);
   }
+  .loading-line {
+    height: 14px;
+    margin-top: 14px;
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.06);
+  }
+  .loading-line:nth-of-type(1) { width: 45%; }
+  .loading-line:nth-of-type(3) { width: 60%; }
 
-  .detail-cards {
-    display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-    gap: 14px;
-    margin-bottom: 24px;
-  }
-  .metric-box {
-    padding: 16px;
-    border-radius: 14px;
-    border: 1px solid var(--border-hairline);
-    background: rgba(255, 255, 255, 0.02);
+  .detail-badges {
     display: flex;
-    flex-direction: column;
-    gap: 6px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
   }
-  .metric-label {
-    font-size: 10.5px;
-    color: var(--text-muted);
-    letter-spacing: 0.06em;
+  /* The investigation's outcome, filled when a sanitizer confirmed a bug; the engine's verdict beside it in grey */
+  .outcome-pill {
+    padding: 5px 14px;
+    border-radius: 999px;
+    font-size: 14px;
+    font-weight: 600;
+  }
+  .outcome-pill.bug {
+    background: #be123c;
+    color: #ffffff;
+  }
+  .outcome-pill.none {
+    border: 1px solid var(--border-strong);
+    background: rgba(255, 255, 255, 0.08);
+    color: #e4e4e7;
+  }
+  .engine-chip {
+    padding: 3px 10px;
+    border: 1px solid var(--border-strong);
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--text-secondary);
   }
 
   .detail-split {
     display: grid;
     grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+    align-items: start; /* each pane as tall as its own content */
     gap: 20px;
+  }
+  .evidence-table {
+    table-layout: fixed; /* long names wrap inside their column instead of widening the table */
+  }
+  .evidence-table td, .evidence-table th[scope='rowgroup'] {
+    overflow-wrap: anywhere;
+  }
+  .evidence-table th[scope='rowgroup'] {
+    padding-top: 14px;
+    color: #e4e4e7;
+    text-transform: none;
+    letter-spacing: 0;
+    font-size: 13px;
   }
   .compact-table th, .compact-table td {
     padding: 8px 10px;
     font-size: 13px;
     vertical-align: top;
+  }
+  .compact-table th {
+    color: var(--text-secondary);
   }
   .compact-table td:last-child {
     min-width: 14em; /* the event or the detail keeps room to read; a narrow pane scrolls instead */
@@ -1224,8 +1291,8 @@ jobs:
     background: rgba(255, 255, 255, 0.01);
   }
   .pane-head {
-    font-size: 11px;
-    color: var(--text-muted);
+    font-size: 12.5px;
+    color: var(--text-secondary);
     letter-spacing: 0.06em;
     margin-bottom: 14px;
   }
