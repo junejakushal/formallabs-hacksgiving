@@ -1,13 +1,13 @@
 // A small reader for the run page that splits the agent's markdown, diffs and PoC bytes into plain-text pieces. The
 // page renders each piece as text, so nothing written by the agent or its model ever becomes HTML.
-// Markdown: headings, lists (with each item's depth), fenced code, tables and paragraphs; inline `code` and **bold**
-// (which may hold code) are parts.
+// Markdown: headings, lists (with each item's depth), fenced code (with its fence's language, such as `diff`), tables and
+// paragraphs; inline `code` and **bold** (which may hold code) are parts.
 // NOTE. A code block closes only on a fence at least as long as the one that opened it, so a block fenced with four
 // backticks keeps the three-backtick fences inside it.
 
 export function markdownBlocks(text) {
   const blocks = [];
-  let fence = null; // the open code block: its opening fence's delimiter and its lines
+  let fence = null; // the open code block: its opening fence's delimiter, its language and its lines
   let previousBlank = true;
   for (const line of text.split('\n')) {
     const lastBlock = blocks.at(-1);
@@ -15,10 +15,10 @@ export function markdownBlocks(text) {
     if (fence) {
       // only a fence alone on its line, as long as the opening one or longer, closes the block
       if (fenceDelimiter?.length >= fence.delimiter.length && !line.trim().slice(fenceDelimiter.length)) {
-        blocks.push({ kind: 'code', text: fence.lines.join('\n') });
+        blocks.push({ kind: 'code', language: fence.language, text: fence.lines.join('\n') });
         fence = null;
       } else fence.lines.push(line);
-    } else if (fenceDelimiter) fence = { delimiter: fenceDelimiter, lines: [] };
+    } else if (fenceDelimiter) fence = { delimiter: fenceDelimiter, language: line.trim().slice(fenceDelimiter.length).trim(), lines: [] };
     else if (/^#{1,6} /.test(line)) {
       blocks.push({ kind: 'heading', level: line.indexOf(' '), parts: inlineParts(line.slice(line.indexOf(' ') + 1)) });
     } else if (line.trimStart().startsWith('|')) { // a table row; the first row is the header
@@ -36,7 +36,7 @@ export function markdownBlocks(text) {
     } else if (line.trim()) blocks.push({ kind: 'paragraph', parts: inlineParts(line) });
     previousBlank = !line.trim();
   }
-  if (fence) blocks.push({ kind: 'code', text: fence.lines.join('\n') }); // an unclosed fence runs to the end
+  if (fence) blocks.push({ kind: 'code', language: fence.language, text: fence.lines.join('\n') }); // an unclosed fence runs to the end
   return blocks;
 }
 

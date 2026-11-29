@@ -1,11 +1,17 @@
+<script module>
+  export function formatDuration(seconds) {
+    return `${Math.floor(seconds / 60)} min ${Math.floor(seconds % 60)} s`;
+  }
+</script>
+
 <script>
   // The run page's investigation report: an outcome banner, then the agent's structured copy laid out as cards,
   // confirmed bugs first, or, for a report without one, its markdown as formatted text.
   // NOTE. Every string here is written by the agent or its model, and is rendered only as text, never as HTML.
   // NOTE. The dashboard checks each key's type but not that it is present, so a missing key is shown as absent.
-  // NOTE. Three styles keep trust levels apart: a filled badge is a fact the host checked (a sanitizer report, the
-  //       patch checks), a dashed "model:" badge and a panel with a grey rule are the model's unchecked claims, and a
-  //       grey tag is neutral (the engine's kind, a PoC that did not reproduce).
+  // NOTE. Two marks keep trust levels apart, whatever the colour: a solid badge with a shield is a fact the host
+  //       checked (a sanitizer report, the patch checks); a dashed outline with a spark is the model's unchecked claim
+  //       (a cause, a confidence, an argument, the patch's text). Colour says the outcome: red a bug, green passed.
   import { markdownBlocks, diffLines, hexRows } from './markdown.js';
 
   // unprovenCount: the engine's count of unproven obligations; investigationStartedAt: when the proofs finished
@@ -19,7 +25,7 @@
   const ANALYSIS_FIELDS = [['To prove', 'obligation'], ['The code', 'code'], ['Path', 'path'], ['Why', 'cause_detail']];
   // The banner's headline when there is no structured copy, by report status
   const STATE_HEADLINES = { investigating: 'Investigating the failed proofs', skipped: 'Investigation skipped',
-    'timed out': 'No investigation report', failed: 'The investigation failed', ready: 'Investigation report, as text only' };
+    'timed out': 'No investigation report', failed: 'The investigation failed', ready: 'The investigation finished' };
   const HEX_ROW_BYTES = 8; // a hexdump row with its ASCII still fits a phone's width
   const findings = $derived(details?.findings ?? []);
   const confirmed = $derived(findings.filter((finding) => finding.verdict === 'confirmed'));
@@ -32,19 +38,21 @@
   const groups = $derived(details?.investigation ?? []);
   // The investigated groups: one with a sanitizer-confirmed PoC first, then the model's likely bugs, else in the engine's order
   const investigated = $derived(groups.filter((group) => group.entry).sort((first, second) => groupSortRank(first) - groupSortRank(second)));
+  const uninvestigated = $derived(groups.filter((group) => !group.entry));
+  // PoC sessions shown in no investigated group's row, listed on their own so that none is left out
+  const sessionsWithoutRow = $derived(findings.filter((finding) => finding.verdict !== 'confirmed'
+    && !investigated.some((group) => attemptsAt(group).includes(finding))));
   const funnel = $derived(details ? [
-    ['unproven (engine)', unprovenCount], ['groups', groups.length], ['investigated', groups.filter((group) => group.entry).length],
-    ['PoC attempts', findings.length], ['sanitizer-confirmed', confirmed.length], ['patches passed', patchesPassed]
-  ].filter(([, number]) => number != null) : []);
-  const metaLine = $derived(details && [
-    `Model's claims, not checked: ${count(groups.filter((group) => group.entry?.cause === 'likely bug').length, 'likely bug', 'likely bugs')}`,
-    details.wall_s != null && `investigation ${formatDuration(details.wall_s)}`,
-    details.usd != null && `$${details.usd.toFixed(2)} model cost`
-  ].filter(Boolean).join(' · '));
+    [unprovenCount, 'unproven'], [groups.length, 'groups'], [investigated.length, 'investigated'],
+    [findings.length, 'PoC sessions'], [confirmed.length, 'sanitizer-confirmed', confirmed.length ? 'bug' : ''],
+    [patchesPassed, patchesPassed === 1 ? 'patch passed' : 'patches passed', patchesPassed ? 'passed' : '']
+  ].filter(([number]) => number != null) : []);
+  const likelyBugs = $derived(investigated.filter((group) => group.entry.cause === 'likely bug').length);
+  const reportSummary = $derived(report ? markdownBlocks(report).find((block) => block.kind === 'paragraph') : null);
   let copiedHex = $state('');
   let nowMilliseconds = $state(Date.now());
-  const reportStatusNote = $derived(status === 'ready' ? "This run's worker sent the report without its structured copy, so the page "
-    + 'cannot count or lay out its results. The report is below.' : placeholder);
+  const reportStatusNote = $derived(status === 'ready' ? "This run's worker sent the report without its structured copy, so it is "
+    + 'shown below as the agent wrote it.' : placeholder);
   const elapsedSinceProofs = $derived(status === 'investigating' && investigationStartedAt
     ? formatDuration(Math.max(0, nowMilliseconds - Date.parse(investigationStartedAt)) / 1000) : null);
 
@@ -58,8 +66,14 @@
     return `${number} ${number === 1 ? singular : plural}`;
   }
 
-  function formatDuration(seconds) {
-    return `${Math.floor(seconds / 60)} min ${Math.floor(seconds % 60)} s`;
+  // Line numbers with each run of consecutive lines as one range: 825, 826, 827, 831 as "825–827, 831"
+  function lineRanges(lines) {
+    const ranges = [];
+    for (const line of [...(lines ?? [])].sort((first, second) => first - second)) {
+      if (ranges.at(-1)?.[1] === line - 1) ranges.at(-1)[1] = line;
+      else ranges.push([line, line]);
+    }
+    return ranges.map(([first, last]) => (first === last ? `${first}` : `${first}–${last}`)).join(', ');
   }
 
   // The PoC attempts at one of the group's lines, for the same harness
@@ -95,13 +109,22 @@
   }
 </script>
 
+<!-- The host's mark (a shield with a check) and the model's mark (a four-point spark) -->
+{#snippet hostMark()}<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l8 3.2v5.6c0 4.9-3.3 9-8 10.7-4.7-1.7-8-5.8-8-10.7V5.7z" fill="currentColor" opacity="0.28"/><path d="M8.2 12.2l2.6 2.6 5-5.2" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>{/snippet}
+{#snippet modelMark()}<svg class="mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2.5l2.3 7.2 7.2 2.3-7.2 2.3L12 21.5l-2.3-7.2L2.5 12l7.2-2.3z" fill="currentColor"/></svg>{/snippet}
+
 {#snippet inline(parts)}{#each parts as part}{#if part.style === 'code'}<code>{part.text}</code>{:else if part.style === 'strong'}<strong>{@render inline(part.parts)}</strong>{:else}{part.text}{/if}{/each}{/snippet}
+
+{#snippet diff(lines)}
+  <pre class="diff">{#each lines as line, lineIndex (lineIndex)}<span class={line.role}>{#if line.parts}{line.parts[0]}<mark>{line.parts[1]}</mark>{line.parts[2]}{:else}{line.text}{/if}</span>{/each}</pre>
+{/snippet}
 
 <!-- headingBase: markdown's level-1 heading becomes h(headingBase + 1), so it sits under the page's own headings -->
 {#snippet markdown(text, headingBase)}
   <div class="markdown">
     {#each markdownBlocks(text) as block, index (index)}
-      {#if block.kind === 'code'}<pre>{block.text}</pre>
+      {#if block.kind === 'code' && block.language === 'diff'}{@render diff(diffLines(block.text))}
+      {:else if block.kind === 'code'}<pre>{block.text}</pre>
       {:else if block.kind === 'heading'}<svelte:element this={`h${Math.min(block.level + headingBase, 6)}`}>{@render inline(block.parts)}</svelte:element>
       {:else if block.kind === 'list'}<ul>{#each block.items as item, itemIndex (itemIndex)}<li style:margin-left="{item.depth * 1.2}em">{@render inline(item.parts)}</li>{/each}</ul>
       {:else if block.kind === 'table'}
@@ -115,7 +138,23 @@
 {/snippet}
 
 {#snippet location(file, lines)}<span class="location font-mono-code">{file}:{lines}</span>{/snippet}
-{#snippet meta(item)}<p class="meta">in <code>{item.function}</code> · {item.kind}</p>{/snippet}
+{#snippet attemptChip(attempt, withLine)}
+  {#if attempt.verdict === 'confirmed'}<span class="host bug small">{@render hostMark()}{withLine ? `${attempt.line}: ` : ''}confirmed</span>
+  {:else if attempt.verdict === 'claimed unreachable'}<span class="model small">{@render modelMark()}{withLine ? `${attempt.line}: ` : ''}unreachable</span>
+  {:else}<span class="tag">{withLine ? `${attempt.line}: ` : ''}{attempt.verdict}</span>{/if}
+  {#if attempt.submits != null}<span class="quiet">{count(attempt.submits, 'input', 'inputs')}</span>{/if}
+{/snippet}
+<!-- One PoC session in an opened row: a confirmed one links to its card; another shows the model's argument -->
+{#snippet attemptDetail(attempt)}
+  {#if attempt.verdict === 'confirmed'}
+    <a class="host bug" href="#confirmed-{confirmed.indexOf(attempt)}">{@render hostMark()}PoC at line {attempt.line}: sanitizer-confirmed, see its card above ↑</a>
+  {:else}
+    <p class="attempt-line">PoC session at line {attempt.line}: {attempt.verdict}{#if attempt.submits != null}, {count(attempt.submits, 'input', 'inputs')} tried{/if}</p>
+    {#if attempt.claim}
+      <div class="model-panel"><p class="panel-label">{@render modelMark()}The model's argument that no input reaches line {attempt.line}</p>{@render markdown(attempt.claim, 5)}</div>
+    {/if}
+  {/if}
+{/snippet}
 
 <section class="run-report" aria-labelledby="report-heading">
   <header class="report-head" class:bug={confirmed.length}>
@@ -127,13 +166,22 @@
     {#if !details && (reportStatusNote || elapsedSinceProofs)}
       <p class="note">{reportStatusNote}{elapsedSinceProofs ? ` ${elapsedSinceProofs} since the proofs finished; this page updates by itself.` : ''}</p>
     {:else if details && !confirmed.length}
-      <p class="note">No PoC input was confirmed by a sanitizer report. A failed proof without one is not a bug, and not a proof of safety.{status === 'failed' ? ' The investigation stopped early; the full report says why.' : ''}</p>
+      <p class="note">No PoC input was confirmed by a sanitizer report. A failed proof without one is not a bug, and not a proof of safety.{status === 'failed' ? ' The investigation stopped early; the raw report says why.' : ''}</p>
+    {/if}
+    {#if !details && reportSummary}
+      <blockquote class="report-summary"><p class="panel-label">From the agent's report</p><p>{@render inline(reportSummary.parts)}</p></blockquote>
     {/if}
     {#if funnel.length}
-      <ol class="funnel" aria-label="From failed proofs to confirmed bugs">
-        {#each funnel as [label, number] (label)}<li class:hit={label === 'sanitizer-confirmed' && number}><strong>{number}</strong><span>{label}</span></li>{/each}
-      </ol>
-      <p class="meta-line">A group is the unproven obligations of one kind in one function. {metaLine}</p>
+      <div class="decisive">
+        {#if unprovenCount != null}<p><strong>{unprovenCount}</strong> failed proofs</p>{/if}
+        <p class:bug={confirmed.length}><strong>{confirmed.length}</strong> confirmed by a sanitizer</p>
+        <ol class="funnel" aria-label="From failed proofs to confirmed bugs">
+          {#each funnel as [number, label, tone] (label)}
+            <li class={tone}><b>{number}</b> {#if label === 'groups'}<abbr title="A group is the unproven obligations of one kind in one function">groups</abbr>{:else}{label}{/if}</li>
+          {/each}
+          {#if likelyBugs}<li class="claimed">{@render modelMark()}{likelyBugs} likely {likelyBugs === 1 ? 'bug' : 'bugs'}, the model's claim</li>{/if}
+        </ol>
+      </div>
     {/if}
   </header>
 
@@ -143,36 +191,43 @@
     {/if}
     {#each confirmed as finding, index (index)}
       {@const [message, ...frames] = (finding.sanitizer ?? '').split('\n')}
+      {@const checkResults = Object.values(finding.patch_checks ?? {})}
       <article class="card" id="confirmed-{index}">
-        <div class="card-head">{@render location(finding.file, finding.line)}<span class="fact bug">✓ Sanitizer-confirmed</span></div>
-        {#if message}<h6 class="headline">{message}</h6>{/if}
-        {@render meta(finding)}
+        <div class="card-head">
+          <p>{@render location(finding.file, finding.line)} <span class="meta">in <code>{finding.function}</code> · {finding.kind}</span></p>
+          <p class="badges">
+            <span class="host bug">{@render hostMark()}Sanitizer-confirmed</span>
+            {#if finding.patch_checks}<span class="host {finding.patch_checked ? 'passed' : 'warn'}">{@render hostMark()}{finding.patch_checked ? 'Patch passed every check' : 'Patch failed a check'}</span>{/if}
+          </p>
+        </div>
+        {#if message}<p class="headline">{message}</p>{/if}
         <div class="grid">
           <div>
-            {#if finding.poc_hex}
-              <p class="label">PoC input · {finding.poc_hex.length / 2} bytes
-                <button onclick={() => copyHex(finding.poc_hex)}>{copiedHex === finding.poc_hex ? 'Copied' : 'Copy hex'}</button></p>
-              <pre class="hex">{#each hexRows(finding.poc_hex, HEX_ROW_BYTES) as row, rowIndex (rowIndex)}<span>{row.hex}  <span class="ascii">{row.ascii}</span></span>{/each}</pre>
+            {#if frames.length}
+              <h6>Sanitizer report <span class="by">{@render hostMark()}run by the host</span></h6>
+              <ol class="frames">{#each frames as frame, frameIndex (frameIndex)}<li>{frame.trim()}</li>{/each}</ol>
             {/if}
-            {#if finding.sanitizer}
-              <p class="label">Sanitizer report, project frames</p>
-              <div class="frames"><p>{message}</p><ol>{#each frames as frame, frameIndex (frameIndex)}<li>{frame.trim()}</li>{/each}</ol></div>
+            {#if finding.poc_hex}
+              <h6>PoC input <span class="by">{finding.poc_hex.length / 2} bytes</span>
+                <button onclick={() => copyHex(finding.poc_hex)}>{copiedHex === finding.poc_hex ? 'Copied' : 'Copy hex'}</button></h6>
+              <pre class="hex">{#each hexRows(finding.poc_hex, HEX_ROW_BYTES) as row, rowIndex (rowIndex)}<span>{row.hex}  <span class="ascii">{row.ascii}</span></span>{/each}</pre>
             {/if}
           </div>
           <div>
             {#if finding.patch}
               {@const lines = diffLines(finding.patch)}
               {@const caption = patchCaption(lines)}
-              <p class="label">Suggested patch, written by the model</p>
-              <p class="caption">{#if caption.removedText}Changes <code>{caption.removedText}</code> to <code>{caption.addedText}</code> on one line{:else}{caption.counts}{/if}</p>
-              <pre class="diff">{#each lines as line, lineIndex (lineIndex)}<span class={line.role}>{#if line.parts}{line.parts[0]}<mark>{line.parts[1]}</mark>{line.parts[2]}{:else}{line.text}{/if}</span>{/each}</pre>
-            {:else}<p class="label">No patch was written.</p>{/if}
+              <div class="model-panel patch">
+                <h6>{@render modelMark()}Suggested patch <span class="by">written by the model</span>
+                  <span class="caption">{#if caption.removedText}Changes <code>{caption.removedText}</code> to <code>{caption.addedText}</code> on one line{:else}{caption.counts}{/if}</span></h6>
+                {@render diff(lines)}
+              </div>
+            {:else}<h6>No patch was written.</h6>{/if}
           </div>
         </div>
         {#if finding.patch_checks}
-          <div class="checks-block">
-            <p class="label">Patch checks, run by the host
-              <span class="fact {finding.patch_checked ? 'ok' : 'warn'}">{finding.patch_checked ? '✓ All checks passed' : 'Not all checks passed'}</span></p>
+          <div class="host-bar" class:passed={finding.patch_checked}>
+            <p class="host-bar-title">{@render hostMark()}The patch, checked by the host: {checkResults.filter((result) => result === 'passed').length} of {count(checkResults.length, 'check', 'checks')} passed</p>
             <ul class="checks">
               {#each Object.entries(finding.patch_checks) as [name, result] (name)}
                 <li class={result === 'passed' ? 'passed' : result.startsWith('failed') ? 'failed' : 'not-run'}>
@@ -184,122 +239,130 @@
       </article>
     {/each}
 
-    <h5>Every failed proof <span class="count">· {groups.length}</span></h5>
+    <h5>Every failed proof <span class="count">· {investigated.length} of {count(groups.length, 'group', 'groups')} investigated</span></h5>
+    {#each groupByReason(uninvestigated, (group) => group.status) as [reason, groupsCut] (reason)}
+      <p class="section-note">{count(groupsCut.length, 'group was', 'groups were')} not investigated. The agent's reason: “{reason}”. They are listed under “Not investigated” below.</p>
+    {/each}
     {#if investigated.length}
-      <ul class="rows">
+      <p class="legend"><span><span class="model small">{@render modelMark()}model</span> the model's claim, not checked</span>
+        <span><span class="host passed small">{@render hostMark()}host</span> checked by the host</span>
+        <span class="quiet">Open a row for the model's analysis and its PoC sessions.</span></p>
+      <div class="rows">
+        <div class="row-columns" aria-hidden="true"><span>Location</span><span>Function</span><span>Kind</span><span>Model's cause</span><span>PoC session</span></div>
         {#each investigated as group, index (index)}
           {@const attempts = attemptsAt(group)}
-          <li>
-            <div class="row-head">
-              {@render location(group.file, (group.lines ?? []).join(', '))}
-              <span class="claim">model: {group.entry.cause}{group.entry.confidence != null ? ` · ${Math.round(group.entry.confidence * 100)}%` : ''}</span>
-            </div>
-            {@render meta(group)}
-            {#if attempts.length}
-              <div class="attempts">
-                {#each attempts as attempt, attemptIndex (attemptIndex)}
-                  {#if attempt.verdict === 'confirmed'}<a class="fact bug small" href="#confirmed-{confirmed.indexOf(attempt)}">PoC at line {attempt.line}: sanitizer-confirmed, see above ↑</a>
-                  {:else}<span class={attempt.verdict === 'claimed unreachable' ? 'claim' : 'tag'}>PoC session at line {attempt.line}: {attempt.verdict}{#if attempt.submits != null}, {count(attempt.submits, 'input', 'inputs')} tried{/if}</span>{/if}
-                {/each}
-              </div>
-            {/if}
-            <details>
-              <summary>Model's analysis, not checked</summary>
-              <div class="model-text">
-                <p class="model-label">Model's claim, not checked</p>
+          <details class="row" class:likely={group.entry.cause === 'likely bug'}>
+            <summary class="row-summary">
+              {@render location(group.file, lineRanges(group.lines))}
+              <code class="function">{group.function}</code>
+              <span class="kind">{group.kind}</span>
+              <span class="verdict"><span class="confidence">{group.entry.confidence != null ? `${Math.round(group.entry.confidence * 100)}%` : ''}</span><span class="model">{@render modelMark()}{group.entry.cause}</span></span>
+              <span class="sessions">{#each attempts as attempt, attemptIndex (attemptIndex)}<span class="session">{@render attemptChip(attempt, attempts.length > 1)}</span>{:else}<span class="quiet">no session</span>{/each}</span>
+            </summary>
+            <div class="row-body">
+              <div class="model-panel">
+                <p class="panel-label">{@render modelMark()}The model's analysis, not checked</p>
                 <dl>
                   {#each ANALYSIS_FIELDS as [label, key] (key)}<dt>{label}</dt><dd>{group.entry[key]}</dd>{/each}
                   <dt>Cited lines</dt><dd class="font-mono-code">{group.entry.lines?.join(', ')}</dd>
                 </dl>
               </div>
-            </details>
-          </li>
-        {/each}
-      </ul>
-    {/if}
-    {#each groupByReason(groups.filter((group) => !group.entry), (group) => group.status) as [reason, uninvestigated] (reason)}
-      <p class="quiet">{count(uninvestigated.length, 'group was', 'groups were')} not investigated: {reason}. Their sites are under "Not investigated".</p>
-    {/each}
-
-    {#if findings.length > confirmed.length}
-      <h5>Other PoC attempts <span class="count">· {findings.length - confirmed.length}</span></h5>
-      <ul class="rows">
-        {#each findings.filter((finding) => finding.verdict !== 'confirmed') as finding, index (index)}
-          <li>
-            <div class="row-head">
-              {@render location(finding.file, finding.line)}
-              {#if finding.verdict === 'claimed unreachable'}<span class="claim">model: unreachable</span>{:else}<span class="tag">{finding.verdict}</span>{/if}
-              {#if finding.submits != null}<span class="quiet">{count(finding.submits, 'input', 'inputs')} tried</span>{/if}
+              {#each attempts as attempt, attemptIndex (attemptIndex)}{@render attemptDetail(attempt)}{/each}
             </div>
-            {@render meta(finding)}
-            {#if finding.claim}
-              <details><summary>The model's claim that no input reaches it, not checked</summary>
-                <div class="model-text"><p class="model-label">Model's claim, not checked</p>{@render markdown(finding.claim, 5)}</div></details>
-            {/if}
-          </li>
+          </details>
+        {/each}
+      </div>
+    {/if}
+
+    {#if sessionsWithoutRow.length}
+      <h5>Other PoC sessions <span class="count">· {sessionsWithoutRow.length}</span></h5>
+      <ul class="plain-list">
+        {#each sessionsWithoutRow as finding, index (index)}
+          <li>{@render location(finding.file, finding.line)} <span class="meta">in <code>{finding.function}</code> · {finding.kind}</span> {@render attemptChip(finding, false)}
+            {#if finding.claim}<details><summary>The model's argument, not checked</summary>{@render attemptDetail(finding)}</details>{/if}</li>
         {/each}
       </ul>
     {/if}
 
     {#if details.not_investigated?.length}
-      <h5>Not investigated <span class="count">· {details.not_investigated.length}</span></h5>
+      <h5>Not investigated <span class="count">· {uninvestigated.length ? `${count(uninvestigated.length, 'group', 'groups')} (${count(details.not_investigated.length, 'entry', 'entries')})` : count(details.not_investigated.length, 'entry', 'entries')}</span></h5>
+      <!-- A reason that cut whole groups lists those groups; any other reason (no harness, no time for a PoC session) its entries -->
       {#each groupByReason(details.not_investigated, (entry) => entry.reason) as [reason, entries] (reason)}
-        <details><summary>{count(entries.length, 'unproven entry', 'unproven entries')}: {reason}</summary>
+        {@const groupsCut = uninvestigated.filter((group) => group.status === reason)}
+        <details><summary>{groupsCut.length ? `${count(groupsCut.length, 'group', 'groups')} (${count(entries.length, 'entry', 'entries')})` : count(entries.length, 'entry', 'entries')}. The agent's reason: “{reason}”</summary>
           <ul class="compact">
-            {#each entries as entry, index (index)}<li><span class="font-mono-code">{entry.file}:{entry.line}</span> <span class="quiet">{entry.kind}</span></li>{/each}
+            {#if groupsCut.length}
+              {#each groupsCut as group, index (index)}<li><span class="font-mono-code">{group.file}:{lineRanges(group.lines)}</span> <span class="quiet">{group.function} · {group.kind}</span></li>{/each}
+            {:else}
+              {#each entries as entry, index (index)}<li><span class="font-mono-code">{entry.file}:{entry.line}</span> <span class="quiet">{entry.kind}</span></li>{/each}
+            {/if}
           </ul></details>
       {/each}
     {/if}
-    <details open={status === 'failed'}><summary>The full report, as the agent wrote it</summary>
-      <div class="model-text"><p class="model-label">The agent's report; its model's text is not checked</p>{@render markdown(report ?? '', 4)}</div></details>
+    <details open={status === 'failed'}><summary>Raw report (source)</summary>
+      <div class="model-panel raw"><p class="panel-label">{@render modelMark()}The agent's report as it wrote it; its model's text is not checked</p>{@render markdown(report ?? '', 4)}</div></details>
   {:else if report}
-    <details open={status === 'failed'}><summary>The agent's report</summary>
-      <div class="model-text"><p class="model-label">The agent's report; its model's text is not checked</p>{@render markdown(report, 4)}</div></details>
+    <details open><summary>The agent's report</summary>
+      <div class="model-panel"><p class="panel-label">{@render modelMark()}The agent's report; its model's text is not checked</p>{@render markdown(report, 4)}</div></details>
   {:else if status === 'investigating'}
-    {#each ['Confirmed by a sanitizer', 'Every failed proof'] as label (label)}
-      <p class="label">{label}</p><div class="skeleton" aria-hidden="true"></div>
-    {/each}
+    <div class="placeholder"><p>Results will appear here: confirmed bugs with their PoC and patch, then every failed proof.</p></div>
   {/if}
 </section>
 
 <style>
   /* No ligatures: code, diffs and paths show the characters as written, `>=` not one glyph */
-  .run-report { display: flex; flex-direction: column; gap: 12px; margin: 0 0 24px; font-size: 14px; color: #e4e4e7;
+  .run-report { display: flex; flex-direction: column; gap: 12px; margin: 0 0 24px; font-size: 15px; color: #e4e4e7;
     font-feature-settings: 'liga' 0, 'calt' 0; }
-  .report-head { padding: 22px 24px; border: 1px solid var(--border-strong); border-radius: 16px; background: rgba(255, 255, 255, 0.03); }
+  .report-head { padding: 14px 24px 16px; border: 1px solid var(--border-strong); border-radius: 16px; background: rgba(255, 255, 255, 0.03); }
   .report-head.bug { border-color: rgba(244, 63, 94, 0.55); background: rgba(244, 63, 94, 0.07); }
   .outcome { font-size: 30px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; color: #fafafa; }
   .patch-outcome { color: #d4d4d8; }
   .patch-outcome.passed { color: #6ee7b7; }
   .note { margin-top: 8px; max-width: 75ch; font-size: 15px; color: #d4d4d8; }
-  .funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 14px; margin-top: 18px; list-style: none; }
-  .funnel li { position: relative; padding: 10px 12px; border: 1px solid var(--border-hairline); border-radius: 12px; background: rgba(0, 0, 0, 0.25); }
-  .funnel li + li::before { content: '→'; position: absolute; left: -7px; top: 50%; transform: translate(-50%, -50%); color: #a1a1aa; }
-  .funnel strong { display: block; font-size: 28px; font-weight: 650; font-variant-numeric: tabular-nums; }
-  .funnel span { font-size: 13px; color: #a1a1aa; }
-  .funnel .hit { border-color: #e11d48; background: rgba(225, 29, 72, 0.18); }
-  .meta-line { margin-top: 12px; font-size: 13px; color: #a1a1aa; }
-  .run-report > h5 { margin-top: 14px; font-size: 18px; font-weight: 600; color: #fafafa; }
+  .report-summary { margin-top: 14px; max-width: 90ch; padding: 10px 16px; border: 2px dashed #71717a; border-radius: 10px; font-size: 17px; }
+  /* Two numbers decide the run: the failed proofs in, the confirmed bugs out; the funnel between them is one line */
+  .decisive { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 28px; margin-top: 10px; }
+  .decisive > p { font-size: 15px; color: #d4d4d8; }
+  .decisive strong { margin-right: 4px; font-size: 34px; font-weight: 650; font-variant-numeric: tabular-nums; color: #fafafa; }
+  .decisive .bug strong { color: #fb7185; }
+  .funnel { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 0; list-style: none; font-size: 14px; color: #d4d4d8; }
+  .funnel li + li::before { content: '→'; margin: 0 9px; color: #a1a1aa; }
+  .funnel b { font-weight: 650; color: #fafafa; }
+  .funnel .bug b { color: #fb7185; }
+  .funnel .passed, .funnel .passed b { color: #6ee7b7; }
+  .funnel .claimed::before { content: '·'; }
+  .funnel .mark { margin-right: 4px; vertical-align: -2px; }
+  abbr { text-decoration: underline dotted #a1a1aa; cursor: help; }
+  .run-report > h5 { margin-top: 4px; font-size: 18px; font-weight: 600; color: #fafafa; }
   .count { color: #a1a1aa; font-weight: 500; }
-  .card { min-width: 0; padding: 20px; border: 1px solid rgba(244, 63, 94, 0.45); border-radius: 14px; background: rgba(244, 63, 94, 0.04); }
-  .card-head, .row-head, .attempts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
-  .card-head { justify-content: space-between; }
-  .attempts { margin-top: 8px; }
+  .section-note, .legend { max-width: 95ch; font-size: 14px; color: #d4d4d8; }
+  .legend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; }
+  .legend > span { display: inline-flex; align-items: center; gap: 8px; }
+  .card { min-width: 0; padding: 16px 20px; border: 1px solid var(--border-strong); border-left: 4px solid #e11d48; border-radius: 14px; background: rgba(255, 255, 255, 0.025); }
+  .card-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 16px; }
+  .badges { display: flex; flex-wrap: wrap; gap: 8px; }
   .location { font-size: 15px; color: #fafafa; }
   .card .location { font-size: 17px; }
-  .headline { margin-top: 10px; font-family: var(--font-mono); font-size: 17px; font-weight: 600; color: #fecdd3; overflow-wrap: anywhere; }
-  .meta { margin-top: 4px; font-size: 13.5px; color: #a1a1aa; }
-  .card > .meta { margin-bottom: 16px; }
-  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 18px; }
+  .meta { font-size: 14px; color: #a1a1aa; }
+  .headline { margin: 6px 0 10px; font-family: var(--font-mono); font-size: 15px; font-weight: 600; color: #fecdd3; overflow-wrap: anywhere; }
+  .grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr); gap: 18px; }
   @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } }
-  .label { display: flex; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 6px; font-size: 13px; color: #a1a1aa; }
-  .caption { margin-bottom: 6px; font-size: 14px; }
-  pre, .frames { margin-bottom: 14px; padding: 12px; border: 1px solid var(--border-hairline); border-radius: 10px; background: #000;
-    font-family: var(--font-mono); font-size: 12.5px; line-height: 1.6; overflow-x: auto; }
+  /* A card's sub-heading: what the block is, then who wrote or ran it */
+  h6 { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-bottom: 6px; font-size: 15.5px; font-weight: 600; color: #f4f4f5; }
+  .by { display: inline-flex; align-items: center; gap: 4px; font-size: 14px; font-weight: 500; color: #a1a1aa; }
+  h6 button, .caption { margin-left: auto; }
+  .caption { font-size: 14px; font-weight: 500; }
+  /* Code scrolls inside its box; a soft edge shows on the side with more to see */
+  pre, .frames { margin-bottom: 12px; padding: 10px 12px; border: 1px solid var(--border-hairline); border-radius: 10px;
+    font-family: var(--font-mono); font-size: 14px; line-height: 1.45; overflow-x: auto; white-space: pre;
+    background: linear-gradient(to right, #000 40%, rgba(0, 0, 0, 0)) left / 28px 100% no-repeat local,
+      linear-gradient(to left, #000 40%, rgba(0, 0, 0, 0)) right / 28px 100% no-repeat local,
+      linear-gradient(to right, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0)) left / 14px 100% no-repeat scroll,
+      linear-gradient(to left, rgba(255, 255, 255, 0.28), rgba(255, 255, 255, 0)) right / 14px 100% no-repeat scroll, #000; }
   .hex span { display: block; color: #fcd34d; }
   .hex .ascii { display: inline; color: #d4d4d8; }
-  .frames p { font-weight: 700; color: #fafafa; }
-  .frames ol { list-style: none; color: #a1a1aa; }
+  .frames { list-style: none; color: #d4d4d8; }
+  .diff { margin-bottom: 0; }
   .diff span { display: block; min-width: max-content; }
   .added { color: #a7f3d0; background: rgba(16, 185, 129, 0.2); }
   .removed { color: #fecdd3; background: rgba(244, 63, 94, 0.2); }
@@ -308,52 +371,84 @@
   .removed mark { background: #be123c; }
   .hunk { color: #7dd3fc; }
   .file { color: #76767e; } /* dimmer than the code, still 4.5:1 on black */
-  @media (max-width: 640px) { .diff span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; } }
   .quiet { color: #a1a1aa; }
-  .fact { display: inline-flex; align-items: center; padding: 3px 12px; border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; white-space: nowrap; }
-  .fact.bug { background: #be123c; }
-  .fact.ok { background: #047857; }
-  .fact.warn { background: #92400e; }
-  .fact.small { border-radius: 10px; font-size: 13px; text-decoration: none; white-space: normal; }
-  .claim, .tag { display: inline-block; padding: 2px 9px; font-size: 12.5px; color: #d4d4d8; }
-  .claim { border: 1px dashed #71717a; border-radius: 10px; }
-  .tag { border-radius: 6px; background: rgba(255, 255, 255, 0.07); }
-  .checks-block { padding-top: 14px; border-top: 1px solid rgba(244, 63, 94, 0.2); }
-  .checks { list-style: none; display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 4px 18px; font-size: 14px; }
+  /* The two marks. Host: a solid fill with the shield. Model: a dashed outline with the spark. */
+  .mark { flex: none; width: 15px; height: 15px; }
+  .host, .model { display: inline-flex; align-items: center; gap: 5px; border-radius: 999px; font-size: 14px; white-space: nowrap; }
+  .host { padding: 3px 12px 3px 8px; font-weight: 600; color: #fff; text-decoration: none; }
+  .host.bug { background: #be123c; }
+  .host.passed { background: #047857; }
+  .host.warn { background: #92400e; }
+  .model { padding: 1px 10px 1px 7px; border: 2px dashed #a1a1aa; font-weight: 500; color: #e4e4e7; }
+  .small { padding-top: 1px; padding-bottom: 1px; font-size: 13.5px; }
+  .tag { display: inline-block; padding: 2px 9px; border-radius: 6px; background: rgba(255, 255, 255, 0.08); font-size: 14px; font-weight: 500; color: #d4d4d8; }
+  .model-panel { padding: 10px 14px 12px; border: 2px dashed #71717a; border-radius: 12px; }
+  .patch { padding-bottom: 12px; }
+  .panel-label { display: flex; align-items: center; gap: 6px; font-size: 14px; font-weight: 600; color: #d4d4d8; }
+  .host-bar { margin-top: 10px; padding: 8px 14px 10px; border: 1px solid #b45309; border-radius: 12px; background: rgba(180, 83, 9, 0.14); }
+  .host-bar.passed { border-color: #047857; background: rgba(4, 120, 87, 0.16); }
+  .host-bar-title { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; font-size: 15px; font-weight: 600; color: #fff; }
+  .checks { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 16px; font-size: 14px; }
+  @media (max-width: 900px) { .checks { grid-template-columns: minmax(0, 1fr); } }
   .checks li::before { content: '✓'; display: inline-block; width: 1.4em; color: #34d399; font-weight: 700; }
   .checks .failed::before { content: '✗'; color: #fb7185; }
   .checks .not-run::before { content: '–'; color: #a1a1aa; }
-  .rows { list-style: none; border: 1px solid var(--border-hairline); border-radius: 14px; }
-  .rows > li { padding: 14px 16px; border-top: 1px solid rgba(255, 255, 255, 0.07); overflow-wrap: anywhere; }
-  .rows > li:first-child { border-top: none; }
-  .compact { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 2px 16px; margin-top: 8px; font-size: 12.5px; }
+  /* Every investigated group is one row of fixed columns; opening it shows the model's analysis and the PoC sessions */
+  .rows { border: 1px solid var(--border-hairline); border-radius: 14px; overflow: hidden; }
+  .row-columns, .row-summary { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.85fr) minmax(0, 0.85fr) 19.5rem minmax(0, 1.45fr) 1rem;
+    align-items: center; gap: 12px; padding: 10px 16px; }
+  .row-columns { font-size: 13px; font-weight: 500; color: #a1a1aa; background: rgba(255, 255, 255, 0.03); }
+  .row { border-top: 1px solid rgba(255, 255, 255, 0.07); }
+  .row.likely { box-shadow: inset 4px 0 0 #f59e0b; }
+  .row.likely .verdict .model { border-color: #f59e0b; color: #fcd34d; }
+  .row-summary { margin: 0; border: none; border-radius: 0; background: none; font-size: 14px; overflow-wrap: anywhere; }
+  .row-summary::before { display: none; }
+  .row-summary::after { content: '›'; grid-column: 6; font-size: 20px; line-height: 1; color: #a1a1aa; transition: transform 0.15s; }
+  .row[open] > .row-summary::after { transform: rotate(90deg); }
+  .row-summary .location { font-size: 14px; }
+  .function { justify-self: start; }
+  .session { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .verdict { display: flex; align-items: center; gap: 8px; }
+  .sessions { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+  .confidence { flex: none; width: 2.6em; text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; color: #d4d4d8; }
+  .row-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 16px 16px; }
+  .attempt-line { font-size: 14px; font-weight: 600; }
+  .plain-list { list-style: none; display: flex; flex-direction: column; gap: 10px; }
+  .compact { list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 2px 16px; margin-top: 8px; font-size: 13.5px; }
   /* A collapsible reads as a button: a bordered row with a chevron that turns when it opens */
   summary { display: inline-flex; align-items: center; gap: 8px; margin-top: 10px; padding: 5px 12px; border: 1px solid var(--border-strong);
-    border-radius: 8px; background: rgba(255, 255, 255, 0.04); font-size: 13.5px; color: #e4e4e7; cursor: pointer; list-style: none; }
+    border-radius: 8px; background: rgba(255, 255, 255, 0.04); font-size: 14px; color: #e4e4e7; cursor: pointer; list-style: none; }
   summary::-webkit-details-marker { display: none; }
   summary::before { content: '›'; font-size: 17px; line-height: 1; transition: transform 0.15s; }
   details[open] > summary::before { transform: rotate(90deg); }
   summary:hover { background: rgba(255, 255, 255, 0.1); }
   summary:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; } /* the ring follows each shape */
-  /* The model's own words: a tinted panel with a grey rule, its label kept in view, its headings no larger than bold text */
-  .model-text { margin-top: 10px; padding: 12px 16px; border-left: 3px solid #52525b; border-radius: 0 10px 10px 0; background: rgba(255, 255, 255, 0.035); }
-  .model-label { font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: #a1a1aa; }
-  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin-top: 8px; font-size: 13.5px; }
+  .row-summary:focus-visible { outline-offset: -3px; }
+  dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin-top: 8px; font-size: 14px; }
   dt { color: #a1a1aa; }
   @media (max-width: 600px) { dl { grid-template-columns: minmax(0, 1fr); } dd { margin-bottom: 6px; } }
-  button { padding: 3px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: rgba(255, 255, 255, 0.05); font-size: 12px; cursor: pointer; }
+  button { padding: 3px 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: rgba(255, 255, 255, 0.05); font-size: 13px; font-weight: 500; cursor: pointer; }
   code { padding: 0 4px; border-radius: 4px; background: rgba(255, 255, 255, 0.07); font-family: var(--font-mono); font-size: 0.92em; }
   .markdown { margin-top: 8px; line-height: 1.6; overflow-wrap: anywhere; }
   .markdown > :global(*) { margin-bottom: 8px; }
-  .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { margin-top: 12px; font-size: 14px; font-weight: 700; }
+  .markdown :global(h4), .markdown :global(h5), .markdown :global(h6) { margin-top: 12px; font-size: 15px; font-weight: 700; }
   .markdown ul { padding-left: 1.2em; }
+  .raw { max-height: 34rem; overflow-y: auto; }
   .table-scroll { overflow-x: auto; }
-  .markdown table { border-collapse: collapse; font-size: 13px; }
+  .markdown table { border-collapse: collapse; font-size: 14px; }
   .markdown th, .markdown td { padding: 4px 10px; border: 1px solid var(--border-hairline); text-align: left; vertical-align: top; }
-  .skeleton { height: 90px; border-radius: 14px; background: rgba(255, 255, 255, 0.05); animation: pending 1.6s ease-in-out infinite; }
-  @keyframes pending { 50% { opacity: 0.45; } }
-  @media (prefers-reduced-motion: reduce) { .skeleton { animation: none; } }
-  @media (max-width: 640px) { .report-head { padding: 16px; } .outcome { font-size: 24px; } .funnel { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
-    .funnel li { padding: 6px 8px; } .funnel li::before { display: none; } .funnel strong { font-size: 22px; } .funnel span { font-size: 12px; }
-    .card { padding: 14px; } .card .location { font-size: 15px; } .fact { padding: 3px 10px; font-size: 13px; } }
+  /* While the investigation runs: one neutral block that shimmers, with no section named before it has data */
+  .placeholder { display: flex; align-items: center; min-height: 140px; padding: 20px 24px; border: 1px solid #3f3f46; border-radius: 14px; color: #d4d4d8;
+    background: linear-gradient(100deg, #27272a 30%, #3f3f46 50%, #27272a 70%) 0 0 / 300% 100%; animation: shimmer 1.8s linear infinite; }
+  @keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+  @media (prefers-reduced-motion: reduce) { .placeholder { animation: none; } }
+  @media (max-width: 760px) {
+    .row-columns { display: none; }
+    .row-summary { display: flex; flex-wrap: wrap; gap: 6px 10px; padding: 12px 14px; }
+    .row-summary .location { flex: 1 1 calc(100% - 30px); }
+    .row-summary::after { order: -1; margin-left: auto; }
+    .row-summary .location { order: -2; }
+  }
+  @media (max-width: 640px) { .caption { flex-basis: 100%; margin-left: 0; } .report-head { padding: 16px; } .outcome { font-size: 24px; } .decisive strong { font-size: 28px; }
+    .card { padding: 14px; } .card .location { font-size: 15px; } .host { font-size: 13.5px; } }
 </style>
