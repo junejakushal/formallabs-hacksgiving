@@ -187,7 +187,7 @@ class SourceFlow(unittest.TestCase):
         agent_command = self.root / "bin" / "formallabs-investigate"
         agent_command.write_text(FAKE_ENGINE_SCRIPT)
         agent_command.chmod(0o755)
-        self.enterContext(mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}))
+        self.enterContext(mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_API_KEY": "placeholder"}))
         self.enterContext(mock.patch.object(app, "WORKER_KEY", "worker_secret"))
         body = self.investigate_unproven_run(stdout=json.dumps({"status": "failed", "report": "Not reproduced.", "findings": []}))
         self.assertEqual((body["status"], body["report"]), ("failed", "Not reproduced."))
@@ -198,7 +198,8 @@ class SourceFlow(unittest.TestCase):
         self.assertEqual({**job, "deadline_s": None, "source_dir": None},
                          {"repo": "madler/zlib", "sha": "a" * 40, "recipe": {}, "source_dir": None,
                           "unproven": [UNPROVEN_SITE], "deadline_s": None})
-        self.assertEqual(sorted(recorded_call["environment"]), ["ANTHROPIC_BASE_URL", "HOME", "LANG", "PATH", "TMPDIR"])
+        self.assertEqual(sorted(recorded_call["environment"]),
+                         ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "HOME", "LANG", "PATH", "TMPDIR"])
         self.assertNotIn("secret", json.dumps(recorded_call["environment"]))
 
     def test_engine_call_is_scrubbed_and_cleaned_up(self):
