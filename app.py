@@ -291,7 +291,7 @@ def process(run):
         status = "errored"
         result = {"engine": "Forma SMT", "summary": "Could not retrieve or verify this commit."}
         emit(result["summary"])
-    should_notify = result.get("flagged") and (not ALERT_REPO_ID or run["repo_id"] == ALERT_REPO_ID or run["repo_id"] is not None)
+    should_notify = result.get("verdict") == "Flagged" and (not ALERT_REPO_ID or run["repo_id"] == ALERT_REPO_ID or run["repo_id"] is not None)
     recipient = resolve_recipient(dict(run), gh_token) if should_notify else ""
     notification = notify(dict(run), recipient) if should_notify else "Not needed"
     with db() as conn:
