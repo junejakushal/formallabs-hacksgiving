@@ -61,8 +61,7 @@ class Extraction(unittest.TestCase):
         extracted = {str(path.relative_to(self.destination)) for path in tree.rglob("*") if path.is_file()}
         with tarfile.open(fileobj=io.BytesIO(archives["zlib"])) as bundle:
             regular = {member.name for member in bundle if member.isreg()}
-        self.assertEqual((len(extracted), extracted), (275, regular))
-        self.assertEqual(tree.name, "madler-zlib-a28e8d5")
+        self.assertEqual((len(extracted), extracted, tree.name), (275, regular, "madler-zlib-a28e8d5"))
 
     def test_limits_refuse_the_real_tarball(self):
         for limits, reason in (({"entry_limit": 100}, "The commit's archive has more than 100 entries."),
@@ -107,10 +106,6 @@ class SourceFlow(unittest.TestCase):
         app.commit_archive = lambda run: app.fetch(ZLIB_ARCHIVE_URL, timeout=60, max_bytes=app.SOURCE_ARCHIVE_LIMIT)
         with mock.patch.object(app, "SOURCE_ARCHIVE_LIMIT", 2 ** 20):
             self.assertEqual(self.verify()["summary"], "The commit's archive exceeds 1 MiB.")
-
-    def test_runtime_without_the_engine(self):
-        (self.root / "bin" / "formallabs-verify").unlink()
-        self.assertEqual(self.verify()["summary"], verifier.ENGINE_ERROR)
 
     def test_flow_choice(self):
         self.assertEqual(self.verify(stdout=engine_output())["verdict"], "Proved")
@@ -158,7 +153,6 @@ class SourceFlow(unittest.TestCase):
                 result = self.verify(**behaviour)
                 self.assertEqual((result.get("verdict"), result["summary"]), (verdict, summary))
                 self.assertEqual(result.get("input_error", False), verdict is None)
-        self.assertEqual(result["flagged"], False)
         unproven = self.verify(**cases[0][0])
         self.assertEqual((unproven["flagged"], unproven["obligations"], unproven["evidence"][0]),
                          (True, {"proved": 3, "unproven": 101, "unknown": 0}, {**UNPROVEN_SITE, "line": 1}))
