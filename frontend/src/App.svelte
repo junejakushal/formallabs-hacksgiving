@@ -131,11 +131,13 @@
     return run.status.charAt(0).toUpperCase() + run.status.slice(1);
   }
 
-  // The run page's headline badge once the investigation's structured copy is in: whether a sanitizer confirmed a bug
+  // The run page's headline badge once the investigation's structured copy is in: whether a sanitizer confirmed a bug.
+  // "No bug confirmed" only for a finished investigation; one that stopped early gets no badge.
   function investigationOutcome(run) {
     const findings = run.report_details?.findings;
     if (!findings) return null;
-    return findings.some((finding) => finding.verdict === 'confirmed') ? { label: 'Bug confirmed', tone: 'bug' } : { label: 'No bug confirmed', tone: 'none' };
+    if (findings.some((finding) => finding.verdict === 'confirmed')) return { label: 'Bug confirmed', tone: 'bug' };
+    return run.report_status === 'ready' ? { label: 'No bug confirmed', tone: 'none' } : null;
   }
 
   // The engine's unproven sites by what may go wrong there, so that each explanation is shown once, above its sites

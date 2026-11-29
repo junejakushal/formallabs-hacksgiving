@@ -24,6 +24,11 @@
   const findings = $derived(details?.findings ?? []);
   const confirmed = $derived(findings.filter((finding) => finding.verdict === 'confirmed'));
   const patchesPassed = $derived(confirmed.filter((finding) => finding.patch_checked).length);
+  const patchesWritten = $derived(confirmed.filter((finding) => finding.patch).length);
+  // The banner's second clause: what became of the confirmed bugs' patches, green only when every bug has a passing one
+  const patchOutcome = $derived(!patchesWritten ? (confirmed.length === 1 ? 'no patch was written' : 'no patches were written')
+    : confirmed.length === 1 ? `its patch ${patchesPassed ? 'passed' : 'did not pass'} every check`
+    : `${patchesPassed} of ${count(patchesWritten, 'patch', 'patches')} passed every check`);
   const groups = $derived(details?.investigation ?? []);
   // The investigated groups: one with a sanitizer-confirmed PoC first, then the model's likely bugs, else in the engine's order
   const investigated = $derived(groups.filter((group) => group.entry).sort((first, second) => groupSortRank(first) - groupSortRank(second)));
@@ -116,8 +121,7 @@
   <header class="report-head" class:bug={confirmed.length}>
     <h4 id="report-heading" class="outcome">
       {#if !details}{STATE_HEADLINES[status] ?? 'Investigation'}
-      {:else if confirmed.length}{count(confirmed.length, 'bug', 'bugs')} confirmed by a sanitizer <span class="then">· {confirmed.length === 1
-          ? `its patch ${patchesPassed ? 'passed' : 'did not pass'} every check` : `${patchesPassed} of ${confirmed.length} patches passed every check`}</span>
+      {:else if confirmed.length}{count(confirmed.length, 'bug', 'bugs')} confirmed by a sanitizer <span class="patch-outcome" class:passed={patchesPassed === confirmed.length}>· {patchOutcome}</span>
       {:else}No bug confirmed{/if}
     </h4>
     {#if !details && (reportStatusNote || elapsedSinceProofs)}
@@ -265,7 +269,8 @@
   .report-head { padding: 22px 24px; border: 1px solid var(--border-strong); border-radius: 16px; background: rgba(255, 255, 255, 0.03); }
   .report-head.bug { border-color: rgba(244, 63, 94, 0.55); background: rgba(244, 63, 94, 0.07); }
   .outcome { font-size: 30px; font-weight: 650; line-height: 1.25; letter-spacing: -0.01em; color: #fafafa; }
-  .then { color: #6ee7b7; }
+  .patch-outcome { color: #d4d4d8; }
+  .patch-outcome.passed { color: #6ee7b7; }
   .note { margin-top: 8px; max-width: 75ch; font-size: 15px; color: #d4d4d8; }
   .funnel { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 14px; margin-top: 18px; list-style: none; }
   .funnel li { position: relative; padding: 10px 12px; border: 1px solid var(--border-hairline); border-radius: 12px; background: rgba(0, 0, 0, 0.25); }
@@ -329,7 +334,7 @@
   summary::before { content: '›'; font-size: 17px; line-height: 1; transition: transform 0.15s; }
   details[open] > summary::before { transform: rotate(90deg); }
   summary:hover { background: rgba(255, 255, 255, 0.1); }
-  summary:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; border-radius: 4px; }
+  summary:focus-visible, button:focus-visible, a:focus-visible { outline: 2px solid #7dd3fc; outline-offset: 2px; } /* the ring follows each shape */
   /* The model's own words: a tinted panel with a grey rule, its label kept in view, its headings no larger than bold text */
   .model-text { margin-top: 10px; padding: 12px 16px; border-left: 3px solid #52525b; border-radius: 0 10px 10px 0; background: rgba(255, 255, 255, 0.035); }
   .model-label { font-size: 12px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: #a1a1aa; }
