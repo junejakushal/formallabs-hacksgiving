@@ -625,7 +625,7 @@ jobs:
             if not run:
                 self.reply(404, {"error": "Run not found"})
             else:
-                self.reply(200, {"status": run["status"], **{key: value for key, value in json.loads(run["result"] or "{}").items() if key in ("flagged", "verdict", "engine")}})
+                self.reply(200, {"status": run["status"], **{key: value for key, value in json.loads(run["result"] or "{}").items() if key in ("flagged", "verdict", "engine", "evidence")}})
             return True
         if path.path != "/" and not (match and not match[1]):
             return False

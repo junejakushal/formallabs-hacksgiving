@@ -430,7 +430,23 @@
                 <div class="summary-callout">
                   <p>{selectedRun.result?.summary || 'Waiting for verification results…'}</p>
                 </div>
-                <pre class="evidence-pre font-mono-code">{JSON.stringify(selectedRun.result?.evidence ?? selectedRun.result?.obligations ?? [], null, 2)}</pre>
+                {#if selectedRun.result?.evidence?.[0]?.file}
+                  <table class="data-table">
+                    <thead><tr><th>Unproven at</th><th>Kind</th><th>Function</th><th>Detail</th></tr></thead>
+                    <tbody>
+                      {#each selectedRun.result.evidence as site, index (index)}
+                        <tr>
+                          <td class="font-mono-code">{site.file}:{site.line}</td>
+                          <td>{site.kind}</td>
+                          <td class="font-mono-code">{site.function}</td>
+                          <td>{site.detail}</td>
+                        </tr>
+                      {/each}
+                    </tbody>
+                  </table>
+                {:else}
+                  <pre class="evidence-pre font-mono-code">{JSON.stringify(selectedRun.result?.evidence ?? selectedRun.result?.obligations ?? [], null, 2)}</pre>
+                {/if}
               </div>
             </div>
           </div>

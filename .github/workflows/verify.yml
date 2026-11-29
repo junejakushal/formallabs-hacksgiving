@@ -43,9 +43,11 @@ jobs:
                       status = call(base + "/api/ci/runs/" + run, submitted["poll_token"])
                       if status["status"] in ("completed", "skipped", "errored", "inconclusive"):
                           verdict = {"skipped":"Skipped · No applicable verifier", "errored":"Runner error", "inconclusive":"Inconclusive",
-                                     "completed":"Flagged" if status.get("flagged") else "Completed"}
+                                     "completed":"Unproven" if status.get("flagged") else "Completed"}
                           summary.write((status.get("verdict") or verdict[status["status"]]) + "\n")
-                          if status.get("verdict") == "Flagged" and os.environ["FAIL_ON_FLAGGED"] == "true":
+                          for site in status.get("evidence", [])[:20]:
+                              summary.write(f"- `{site['file']}:{site['line']}` {site['kind']}\n")
+                          if status.get("flagged") and os.environ["FAIL_ON_FLAGGED"] == "true":
                               raise SystemExit(1)
                           break
                       time.sleep(3)
