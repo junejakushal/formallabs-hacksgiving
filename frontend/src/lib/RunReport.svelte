@@ -302,7 +302,7 @@
   .added mark { background: #047857; }
   .removed mark { background: #be123c; }
   .hunk { color: #7dd3fc; }
-  .file { color: #71717a; }
+  .file { color: #76767e; } /* dimmer than the code, still 4.5:1 on black */
   @media (max-width: 640px) { .diff span { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; } }
   .quiet { color: #a1a1aa; }
   .fact { display: inline-flex; align-items: center; padding: 3px 12px; border-radius: 999px; font-size: 14px; font-weight: 600; color: #fff; white-space: nowrap; }
