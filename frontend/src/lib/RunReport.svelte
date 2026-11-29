@@ -8,8 +8,8 @@
   //       grey tag is neutral (the engine's kind, a PoC that did not reproduce).
   import { markdownBlocks, diffLines, hexRows } from './markdown.js';
 
-  // unproven: the engine's count of unproven obligations; since: when the proofs finished and the investigation began
-  let { details, report, status, placeholder, unproven, since } = $props();
+  // unprovenCount: the engine's count of unproven obligations; investigationStartedAt: when the proofs finished
+  let { details, report, status, placeholder, unprovenCount, investigationStartedAt } = $props();
   const CHECK_LABELS = {
     scope: "It changes only the recipe's sources, within the patch size cap",
     builds: 'The patched project builds',
@@ -26,25 +26,26 @@
   const patchesPassed = $derived(confirmed.filter((finding) => finding.patch_checked).length);
   const groups = $derived(details?.investigation ?? []);
   // The investigated groups: one with a sanitizer-confirmed PoC first, then the model's likely bugs, else in the engine's order
-  const investigated = $derived(groups.filter((group) => group.entry).sort((first, second) => rank(first) - rank(second)));
+  const investigated = $derived(groups.filter((group) => group.entry).sort((first, second) => groupSortRank(first) - groupSortRank(second)));
   const funnel = $derived(details ? [
-    ['unproven (engine)', unproven], ['groups', groups.length], ['investigated', groups.filter((group) => group.entry).length],
+    ['unproven (engine)', unprovenCount], ['groups', groups.length], ['investigated', groups.filter((group) => group.entry).length],
     ['PoC attempts', findings.length], ['sanitizer-confirmed', confirmed.length], ['patches passed', patchesPassed]
   ].filter(([, number]) => number != null) : []);
   const metaLine = $derived(details && [
     `Model's claims, not checked: ${count(groups.filter((group) => group.entry?.cause === 'likely bug').length, 'likely bug', 'likely bugs')}`,
-    details.wall_s != null && `investigation ${minutes(details.wall_s)}`,
+    details.wall_s != null && `investigation ${formatDuration(details.wall_s)}`,
     details.usd != null && `$${details.usd.toFixed(2)} model cost`
   ].filter(Boolean).join(' · '));
   let copiedHex = $state('');
-  let now = $state(Date.now());
-  const stateNote = $derived(status === 'ready' ? "This run's worker sent the report without its structured copy, so the page "
+  let nowMilliseconds = $state(Date.now());
+  const reportStatusNote = $derived(status === 'ready' ? "This run's worker sent the report without its structured copy, so the page "
     + 'cannot count or lay out its results. The report is below.' : placeholder);
-  const elapsed = $derived(status === 'investigating' && since ? minutes(Math.max(0, now - Date.parse(since)) / 1000) : null);
+  const elapsedSinceProofs = $derived(status === 'investigating' && investigationStartedAt
+    ? formatDuration(Math.max(0, nowMilliseconds - Date.parse(investigationStartedAt)) / 1000) : null);
 
   $effect(() => { // while the investigation runs, the elapsed time ticks
     if (status !== 'investigating') return;
-    const timer = setInterval(() => { now = Date.now(); }, 1000);
+    const timer = setInterval(() => { nowMilliseconds = Date.now(); }, 1000);
     return () => clearInterval(timer);
   });
 
@@ -52,7 +53,7 @@
     return `${number} ${number === 1 ? singular : plural}`;
   }
 
-  function minutes(seconds) {
+  function formatDuration(seconds) {
     return `${Math.floor(seconds / 60)} min ${Math.floor(seconds % 60)} s`;
   }
 
@@ -61,25 +62,25 @@
     return findings.filter((finding) => finding.harness === group.harness && finding.file === group.file && group.lines?.includes(finding.line));
   }
 
-  function rank(group) {
+  function groupSortRank(group) {
     return attemptsAt(group).some((finding) => finding.verdict === 'confirmed') ? 0 : group.entry.cause === 'likely bug' ? 1 : 2;
   }
 
   // The items in lists by their reason, each reason once, in the order first seen
-  function byReason(items, reasonOf) {
-    const lists = new Map();
+  function groupByReason(items, reasonOf) {
+    const itemsByReason = new Map();
     for (const item of items) {
-      if (!lists.has(reasonOf(item))) lists.set(reasonOf(item), []);
-      lists.get(reasonOf(item)).push(item);
+      if (!itemsByReason.has(reasonOf(item))) itemsByReason.set(reasonOf(item), []);
+      itemsByReason.get(reasonOf(item)).push(item);
     }
-    return [...lists];
+    return [...itemsByReason];
   }
 
   // A one-line change's caption: the tokens it replaces and their replacement, else how many lines it changes
   function patchCaption(lines) {
     const [removed, added] = ['removed', 'added'].map((role) => lines.filter((line) => line.role === role));
-    const [from, to] = [removed[0]?.parts?.[1].trim(), added[0]?.parts?.[1].trim()];
-    return removed.length === 1 && added.length === 1 && from && to ? { from, to }
+    const [removedText, addedText] = [removed[0]?.parts?.[1].trim(), added[0]?.parts?.[1].trim()];
+    return removed.length === 1 && added.length === 1 && removedText && addedText ? { removedText, addedText }
       : { counts: `${count(removed.length, 'line', 'lines')} removed, ${added.length} added` };
   }
 
@@ -100,7 +101,7 @@
       {:else if block.kind === 'list'}<ul>{#each block.items as item, itemIndex (itemIndex)}<li style:margin-left="{item.depth * 1.2}em">{@render inline(item.parts)}</li>{/each}</ul>
       {:else if block.kind === 'table'}
         <div class="table-scroll"><table>
-          <thead><tr>{#each block.head as cell, cellIndex (cellIndex)}<th>{@render inline(cell)}</th>{/each}</tr></thead>
+          <thead><tr>{#each block.headerCells as cell, cellIndex (cellIndex)}<th>{@render inline(cell)}</th>{/each}</tr></thead>
           <tbody>{#each block.rows as row, rowIndex (rowIndex)}<tr>{#each row as cell, cellIndex (cellIndex)}<td>{@render inline(cell)}</td>{/each}</tr>{/each}</tbody>
         </table></div>
       {:else}<p>{@render inline(block.parts)}</p>{/if}
@@ -119,8 +120,8 @@
           ? `its patch ${patchesPassed ? 'passed' : 'did not pass'} every check` : `${patchesPassed} of ${confirmed.length} patches passed every check`}</span>
       {:else}No bug confirmed{/if}
     </h4>
-    {#if !details && (stateNote || elapsed)}
-      <p class="note">{stateNote}{elapsed ? ` ${elapsed} since the proofs finished; this page updates by itself.` : ''}</p>
+    {#if !details && (reportStatusNote || elapsedSinceProofs)}
+      <p class="note">{reportStatusNote}{elapsedSinceProofs ? ` ${elapsedSinceProofs} since the proofs finished; this page updates by itself.` : ''}</p>
     {:else if details && !confirmed.length}
       <p class="note">No PoC input was confirmed by a sanitizer report. A failed proof without one is not a bug, and not a proof of safety.{status === 'failed' ? ' The investigation stopped early; the full report says why.' : ''}</p>
     {/if}
@@ -159,7 +160,7 @@
               {@const lines = diffLines(finding.patch)}
               {@const caption = patchCaption(lines)}
               <p class="label">Suggested patch, written by the model</p>
-              <p class="caption">{#if caption.from}Changes <code>{caption.from}</code> to <code>{caption.to}</code> on one line{:else}{caption.counts}{/if}</p>
+              <p class="caption">{#if caption.removedText}Changes <code>{caption.removedText}</code> to <code>{caption.addedText}</code> on one line{:else}{caption.counts}{/if}</p>
               <pre class="diff">{#each lines as line, lineIndex (lineIndex)}<span class={line.role}>{#if line.parts}{line.parts[0]}<mark>{line.parts[1]}</mark>{line.parts[2]}{:else}{line.text}{/if}</span>{/each}</pre>
             {:else}<p class="label">No patch was written.</p>{/if}
           </div>
@@ -212,7 +213,7 @@
         {/each}
       </ul>
     {/if}
-    {#each byReason(groups.filter((group) => !group.entry), (group) => group.status) as [reason, uninvestigated] (reason)}
+    {#each groupByReason(groups.filter((group) => !group.entry), (group) => group.status) as [reason, uninvestigated] (reason)}
       <p class="quiet">{count(uninvestigated.length, 'group was', 'groups were')} not investigated: {reason}. Their sites are under "Not investigated".</p>
     {/each}
 
@@ -238,7 +239,7 @@
 
     {#if details.not_investigated?.length}
       <h5>Not investigated <span class="count">· {details.not_investigated.length}</span></h5>
-      {#each byReason(details.not_investigated, (entry) => entry.reason) as [reason, entries] (reason)}
+      {#each groupByReason(details.not_investigated, (entry) => entry.reason) as [reason, entries] (reason)}
         <details><summary>{count(entries.length, 'unproven entry', 'unproven entries')}: {reason}</summary>
           <ul class="compact">
             {#each entries as entry, index (index)}<li><span class="font-mono-code">{entry.file}:{entry.line}</span> <span class="quiet">{entry.kind}</span></li>{/each}

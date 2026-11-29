@@ -431,7 +431,7 @@
             {#if selectedRun.report_status}
               <RunReport details={selectedRun.report_details} report={selectedRun.report} status={selectedRun.report_status}
                          placeholder={reportPlaceholder[selectedRun.report_status] || ''}
-                         unproven={selectedRun.result?.obligations?.unproven} since={selectedRun.finished} />
+                         unprovenCount={selectedRun.result?.obligations?.unproven} investigationStartedAt={selectedRun.finished} />
             {/if}
 
             <div class="detail-split">

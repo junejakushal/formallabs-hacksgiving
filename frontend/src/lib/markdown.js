@@ -7,23 +7,23 @@
 
 export function markdownBlocks(text) {
   const blocks = [];
-  let fence = null; // the open code block: its opening fence and its lines
+  let fence = null; // the open code block: its opening fence's delimiter and its lines
   let previousBlank = true;
   for (const line of text.split('\n')) {
     const lastBlock = blocks.at(-1);
-    const fenceMark = line.trimStart().match(/^`{3,}/)?.[0];
+    const fenceDelimiter = line.trimStart().match(/^`{3,}/)?.[0];
     if (fence) {
       // only a fence alone on its line, as long as the opening one or longer, closes the block
-      if (fenceMark?.length >= fence.mark.length && !line.trim().slice(fenceMark.length)) {
+      if (fenceDelimiter?.length >= fence.delimiter.length && !line.trim().slice(fenceDelimiter.length)) {
         blocks.push({ kind: 'code', text: fence.lines.join('\n') });
         fence = null;
       } else fence.lines.push(line);
-    } else if (fenceMark) fence = { mark: fenceMark, lines: [] };
+    } else if (fenceDelimiter) fence = { delimiter: fenceDelimiter, lines: [] };
     else if (/^#{1,6} /.test(line)) {
       blocks.push({ kind: 'heading', level: line.indexOf(' '), parts: inlineParts(line.slice(line.indexOf(' ') + 1)) });
     } else if (line.trimStart().startsWith('|')) { // a table row; the first row is the header
       const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
-      if (lastBlock?.kind !== 'table') blocks.push({ kind: 'table', head: cells.map(inlineParts), rows: [] });
+      if (lastBlock?.kind !== 'table') blocks.push({ kind: 'table', headerCells: cells.map(inlineParts), rows: [] });
       else if (!cells.every((cell) => /^:?-+:?$/.test(cell))) lastBlock.rows.push(cells.map(inlineParts)); // not the rule under the header
     } else if (/^\s*([-*]|\d+\.) /.test(line)) {
       const item = { depth: Math.floor(line.search(/\S/) / 2), parts: inlineParts(line.replace(/^\s*([-*]|\d+\.) /, '')) };
@@ -54,29 +54,30 @@ export function diffLines(patch) {
   const lines = patch.replace(/\n$/, '').split('\n').map((line) =>
     /^(---|\+\+\+) /.test(line) ? { role: 'file', text: line.split('\t')[0] }
       : { role: { '+': 'added', '-': 'removed', '@': 'hunk' }[line[0]] ?? 'context', text: line });
-  lines.forEach((line, start) => {
-    if (line.role !== 'removed' || lines[start - 1]?.role === 'removed') return; // only the first line of a run of removals
-    let addedStart = start;
+  lines.forEach((line, removedStart) => {
+    if (line.role !== 'removed' || lines[removedStart - 1]?.role === 'removed') return; // only the first line of a run of removals
+    let addedStart = removedStart;
     while (lines[addedStart]?.role === 'removed') addedStart++;
     // pair the run's removed lines in order with the added lines right after it
-    for (let pair = 0; lines[start + pair].role === 'removed' && lines[addedStart + pair]?.role === 'added'; pair++) {
-      markChange(lines[start + pair], lines[addedStart + pair]);
+    for (let pairOffset = 0; lines[removedStart + pairOffset].role === 'removed' && lines[addedStart + pairOffset]?.role === 'added'; pairOffset++) {
+      markChangedTokens(lines[removedStart + pairOffset], lines[addedStart + pairOffset]);
     }
   });
   return lines;
 }
 
-function markChange(removed, added) {
+function markChangedTokens(removedLine, addedLine) {
   // words, runs of spaces and runs of punctuation, so that `>` and `>=` differ as whole tokens
-  const [before, after] = [removed, added].map((line) => line.text.slice(1).match(/\w+|\s+|[^\w\s]+/g) ?? []);
-  const shorter = Math.min(before.length, after.length);
-  let sharedAtStart = 0; // tokens the two lines share at the start
-  while (sharedAtStart < shorter && before[sharedAtStart] === after[sharedAtStart]) sharedAtStart++;
-  let sharedAtEnd = 0; // and at the end, not overlapping the start
-  while (sharedAtEnd < shorter - sharedAtStart && before.at(-1 - sharedAtEnd) === after.at(-1 - sharedAtEnd)) sharedAtEnd++;
-  for (const [line, tokens] of [[removed, before], [added, after]]) {
-    line.parts = [line.text[0] + tokens.slice(0, sharedAtStart).join(''), tokens.slice(sharedAtStart, tokens.length - sharedAtEnd).join(''),
-      tokens.slice(tokens.length - sharedAtEnd).join('')];
+  const [removedTokens, addedTokens] = [removedLine, addedLine].map((line) => line.text.slice(1).match(/\w+|\s+|[^\w\s]+/g) ?? []);
+  const shorterTokenCount = Math.min(removedTokens.length, addedTokens.length);
+  let sharedPrefixTokens = 0; // tokens the two lines share at the start
+  while (sharedPrefixTokens < shorterTokenCount && removedTokens[sharedPrefixTokens] === addedTokens[sharedPrefixTokens]) sharedPrefixTokens++;
+  let sharedSuffixTokens = 0; // and at the end, not overlapping the start
+  while (sharedSuffixTokens < shorterTokenCount - sharedPrefixTokens
+         && removedTokens.at(-1 - sharedSuffixTokens) === addedTokens.at(-1 - sharedSuffixTokens)) sharedSuffixTokens++;
+  for (const [line, tokens] of [[removedLine, removedTokens], [addedLine, addedTokens]]) {
+    line.parts = [line.text[0] + tokens.slice(0, sharedPrefixTokens).join(''),
+      tokens.slice(sharedPrefixTokens, tokens.length - sharedSuffixTokens).join(''), tokens.slice(tokens.length - sharedSuffixTokens).join('')];
   }
 }
 
