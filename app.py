@@ -2,7 +2,8 @@
 
 - Dashboard (default): takes runs from GitHub Actions, dispatches each to the worker with a
   per-repository App token, and stores and serves the verdicts, events and reports. `/internal/report`
-  takes a report only for a run awaiting one, and reports not back in 45 minutes are marked timed out.
+  takes a report, with the agent's checked structured copy for the run page, only for a run awaiting one,
+  and reports not back in 45 minutes are marked timed out.
 - Worker (`FORMALLABS_WORKER_ONLY=1`): `/internal/verify` runs forma's private engine on the
   pushed commit's source when it has `.formallabs/build.json`, proves `.formallabs/vir.json` when
   it has only that, and skips it otherwise. A source run with unproven sites is queued for the
@@ -16,6 +17,7 @@ import base64
 import hashlib
 import hmac
 import json
+import math
 import mimetypes
 import os
 import queue
@@ -68,13 +70,30 @@ SOURCE_ARCHIVE_LIMIT = 64 * 1024 ** 2
 ENGINE_DEADLINE_SECONDS = 25  # with the engine's grace, the call ends well inside the dashboard's 50 s wait
 RUN_ID_PATTERN = re.compile(r"[a-f0-9]{24}")
 REPORT_LIMIT = 64 * 1024  # UTF-8 bytes of one report
-REPORT_BODY_LIMIT = 128 * 1024  # the /internal/report request body
+REPORT_DETAILS_LIMIT = 256 * 1024  # the report's structured copy as JSON with non-ASCII escaped, as it is sent
+REPORT_BODY_LIMIT = REPORT_LIMIT + REPORT_DETAILS_LIMIT + 1024  # the /internal/report body: both, the run id and the status
 REPORT_WAIT_SECONDS = 45 * 60  # a report not back this long after the verdict is marked timed out
 INVESTIGATION_BUDGET_SECONDS = 40 * 60  # from the verdict, so the report is posted before the dashboard stops waiting
 INVESTIGATION_QUEUE = queue.Queue(maxsize=4)  # waiting investigations; a run beyond them is skipped
 SPRITE_API_SOCKET = Path("/.sprite/api.sock")
 HOLD_REFRESH_SECONDS = 60
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
+# The structured copy of the agent's output that the run page lays out: the keys formallabs-investigate documents.
+# A type is a JSON scalar, a tuple lists alternatives, a list holds items of one shape, a dict is an object.
+NULL = type(None)
+NUMBER, OPTIONAL_TEXT = (int, float), (str, NULL)
+FINDING_SHAPE = {"harness": str, "file": str, "line": int, "function": str, "kind": str, "detail": str, "verdict": str,
+                 "poc_hex": OPTIONAL_TEXT, "sanitizer": OPTIONAL_TEXT, "patch": OPTIONAL_TEXT, "patch_checked": bool,
+                 "patch_checks": dict.fromkeys(("scope", "builds", "poc", "engine"), str), "claim": OPTIONAL_TEXT,
+                 "session": str, "submits": int, "usd": NUMBER, "wall_s": NUMBER}
+ENTRY_SHAPE = {"cause": str, "confidence": NUMBER, "obligation": str, "code": str, "path": str, "cause_detail": str,
+               "lines": [str]}
+INVESTIGATION_SHAPE = {"group": int, "harness": str, "file": str, "function": str, "kind": str, "lines": [int],
+                       "entry": (ENTRY_SHAPE, NULL), "status": str}
+NOT_INVESTIGATED_SHAPE = {"harness": OPTIONAL_TEXT, "file": OPTIONAL_TEXT, "line": (int, NULL), "kind": OPTIONAL_TEXT,
+                          "reason": str}
+REPORT_DETAILS_SHAPE = {"findings": [FINDING_SHAPE], "investigation": [INVESTIGATION_SHAPE],
+                        "not_investigated": [NOT_INVESTIGATED_SHAPE], "usd": NUMBER, "wall_s": NUMBER}
 
 
 @contextmanager
@@ -105,7 +124,8 @@ def init():
             id INTEGER PRIMARY KEY, run TEXT, time TEXT, message TEXT);
         """)
         columns = {column[1] for column in conn.execute("PRAGMA table_info(runs)")}
-        for column, column_type in (("repo_id", "INTEGER"), ("report", "TEXT"), ("report_status", "TEXT")):
+        for column, column_type in (("repo_id", "INTEGER"), ("report", "TEXT"), ("report_status", "TEXT"),
+                                     ("report_details", "TEXT")):
             if column not in columns:
                 conn.execute(f"ALTER TABLE runs ADD COLUMN {column} {column_type}")
         conn.executescript("""
@@ -309,15 +329,41 @@ def unproven_report(unproven_sites):
     return "\n".join(report_lines)
 
 
+def checked(value, shape):
+    """`value` with only the keys `shape` documents; ValueError when a value has another type."""
+    if isinstance(shape, tuple):  # the first alternative that fits
+        for alternative in shape:
+            try:
+                return checked(value, alternative)
+            except ValueError:
+                continue
+    elif isinstance(shape, type):  # the exact type, so a bool is not taken for a number
+        if type(value) is shape and (shape is not float or math.isfinite(value)):
+            return value
+    elif isinstance(shape, list) and type(value) is list:
+        return [checked(item, shape[0]) for item in value]
+    elif isinstance(shape, dict) and type(value) is dict:  # undocumented keys are dropped
+        return {key: checked(value[key], key_shape) for key, key_shape in shape.items() if key in value}
+    raise ValueError(f"a {type(value).__name__} where the report's structured copy has another type")
+
+
+def report_details(agent_output):
+    """The structured copy of the agent's output, checked against REPORT_DETAILS_SHAPE and REPORT_DETAILS_LIMIT."""
+    details = checked(agent_output, REPORT_DETAILS_SHAPE)
+    if len(json.dumps(details)) > REPORT_DETAILS_LIMIT:
+        raise ValueError(f"the report's structured copy is over {REPORT_DETAILS_LIMIT >> 10} KiB")
+    return details
+
+
 def investigate(investigation):
-    """Run the private agent on one queued run; returns (status, report)."""
+    """Run the private agent on one queued run; returns (status, report, the report's structured copy or None)."""
     agent_command = Path(FORMA_ROOT, "bin", "formallabs-investigate")
     if not agent_command.exists():
-        return "ready", unproven_report(investigation["unproven"])
+        return "ready", unproven_report(investigation["unproven"]), None
     # The time left of the budget, which started at the verdict, when the investigation was queued.
     remaining_seconds = int(INVESTIGATION_BUDGET_SECONDS - (time.monotonic() - investigation["queued_at"]))
     if remaining_seconds <= 0:
-        return "failed", "The investigation waited too long in the worker's queue to start."
+        return "failed", "The investigation waited too long in the worker's queue to start.", None
     try:
         job_file = investigation["work_directory"] / "job.json"
         job_file.write_text(json.dumps({
@@ -329,14 +375,20 @@ def investigate(investigation):
                                             investigation["work_directory"] / "tmp")
         if agent_output.get("status") not in ("ready", "failed") or not isinstance(agent_output.get("report"), str):
             raise verifier.PrivateCommandFailed(f"{agent_command.name} wrote no status and report")
-        return agent_output["status"], agent_output["report"]
     except (verifier.PrivateCommandFailed, OSError, ValueError) as error:
         print(f"Investigation failed for {investigation['repo']}@{investigation['sha']}: {error}", file=sys.stderr)
-        return "failed", "The investigation could not finish."
+        return "failed", "The investigation could not finish.", None
+    try:  # without the structured copy, the run page shows the markdown report
+        details = report_details(agent_output)
+    except ValueError as error:
+        print(f"Structured report not posted for {investigation['repo']}@{investigation['sha']}: {error}", file=sys.stderr)
+        details = None
+    return agent_output["status"], agent_output["report"], details
 
 
-def post_report(run_id, status, report):
-    """Post a report to the dashboard, cut so that it fits REPORT_LIMIT as sent: JSON with non-ASCII escaped."""
+def post_report(run_id, status, report, details=None):
+    """Post a report and its structured copy to the dashboard, the report cut to fit REPORT_LIMIT as sent: JSON with
+    non-ASCII escaped."""
     if len(json.dumps(report)) > REPORT_LIMIT:  # the escaped form is never shorter than the UTF-8 one
         cut_notice = "\n\n(Report cut to fit 64 KiB.)"
         escaped_budget, escaped_size = REPORT_LIMIT - len(json.dumps(cut_notice)), 0
@@ -345,7 +397,7 @@ def post_report(run_id, status, report):
             if escaped_size > escaped_budget:
                 report = report[:index] + cut_notice
                 break
-    request(f"{BASE}/internal/report", {"run": run_id, "status": status, "report": report},
+    request(f"{BASE}/internal/report", {"run": run_id, "status": status, "report": report, "details": details},
             {"Authorization": f"Bearer {WORKER_KEY}"}, timeout=20)
 
 
@@ -354,10 +406,10 @@ def run_investigation(investigation):
     try:
         with held("formallabs-investigation"):
             try:
-                status, report = investigate(investigation)
+                status, report, details = investigate(investigation)
             finally:
                 shutil.rmtree(investigation["work_directory"])
-            post_report(investigation["run"], status, report)  # before the hold ends, so the Sprite is awake for it
+            post_report(investigation["run"], status, report, details)  # before the hold ends, so the Sprite is awake for it
     except Exception:  # keep serving the queue; the dashboard marks this run's report timed out
         traceback.print_exc()
 
@@ -540,8 +592,10 @@ button,input{{font:inherit;padding:9px;margin:4px;border-radius:6px}}button{{bac
     def serialize_run(self, row, repo_name=None, include_report=False):
         res = json.loads(row["result"] or "null")
         return {
-            # The report's text goes to the run page only, not to the runs list.
-            **{column: value for column, value in dict(row).items() if include_report or column != "report"},
+            # The report and its structured copy go to the run page only, not to the runs list.
+            **{column: value for column, value in dict(row).items() if column not in ("report", "report_details")},
+            **({"report": row["report"], "report_details": json.loads(row["report_details"] or "null")}
+               if include_report else {}),
             "repo": repo_name or row["repo"],
             "result": res,
             "duration": duration(row),
@@ -876,13 +930,15 @@ jobs:
             if not (RUN_ID_PATTERN.fullmatch(run_id) and status in ("ready", "failed")
                     and isinstance(report, str) and len(report.encode()) <= REPORT_LIMIT):
                 raise ValueError()
+            details = submission.get("details")  # absent or null from a worker that sends none
+            details = None if details is None else json.dumps(report_details(details))
         except (TypeError, ValueError, KeyError):
             return self.reply(400, {"error": "Invalid report"})
         with db() as conn:
             # A run still awaiting its verdict counts too: the worker may post before process() records it.
-            updated_rows = conn.execute("UPDATE runs SET report=?, report_status=? WHERE id=? AND "
+            updated_rows = conn.execute("UPDATE runs SET report=?, report_details=?, report_status=? WHERE id=? AND "
                                         "(report_status='investigating' OR (status='running' AND report_status IS NULL))",
-                                        (report, status, run_id)).rowcount
+                                        (report, details, status, run_id)).rowcount
             if not updated_rows:
                 if conn.execute("SELECT 1 FROM runs WHERE id=?", (run_id,)).fetchone():
                     return self.reply(409, {"error": "Run is not awaiting a report"})

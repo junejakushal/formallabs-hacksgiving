@@ -1,4 +1,4 @@
-"""Tests for the report path: the dashboard's `/internal/report`, its expiry, and the Sprite hold.
+"""Tests for the report path: the dashboard's `/internal/report`, its structured copy, its expiry, and the Sprite hold.
 
 - The dashboard runs as a real HTTP server on a loopback port with a scratch database. The
   worker's dispatch reply is replaced, so a report can be posted before the verdict is recorded.
@@ -25,6 +25,11 @@ import app  # noqa: E402
 
 WORKER_KEY = "worker-key"
 UNPROVEN_RESULT = {"engine": "Forma SMT", "flagged": True, "verdict": "Unproven", "summary": "0 proved, 1 unproven."}
+# Values from the agent's real output on the kvrec demo repository at its bug commit, a finding and a group cut short.
+FINDING = {"file": "src/kvrec.c", "line": 39, "verdict": "confirmed", "poc_hex": "4b5652310110", "claim": None,
+           "patch_checks": {"scope": "passed"}, "patch_checked": True, "usd": 0.2724}
+GROUP = {"group": 3, "file": "src/kvrec.c", "lines": [39], "status": "investigated",
+         "entry": {"cause": "likely bug", "confidence": 0.95, "lines": ["src/kvrec.c:39"]}}
 
 
 class ReportRoute(unittest.TestCase):
@@ -94,6 +99,38 @@ class ReportRoute(unittest.TestCase):
             with self.subTest(expected_status=expected_status, options=options, run=body["run"][0]):
                 self.assertEqual(self.post(body, **options), expected_status)
         self.assertEqual(self.stored_report("e" * 24), ("completed", "investigating", None))
+
+    def run_page(self, run_id):
+        """The run detail that the run page reads, for a signed-in user who can see the run's repository."""
+        with app.db() as conn:
+            conn.execute("UPDATE runs SET repo_id=1 WHERE id=?", (run_id,))
+        with mock.patch.object(app.Handler, "github_session_repos", lambda handler: {1: app.REPO}):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            connection.request("GET", f"/api/ui/runs/{run_id}")
+            run = json.loads(connection.getresponse().read())["run"]
+            connection.close()
+        return run["report"], run["report_details"]
+
+    def test_structured_copy_keeps_the_documented_keys_and_reaches_the_run_page(self):
+        self.add_run("7" * 24, "completed", "investigating", app.now())
+        self.add_run("8" * 24, "completed", "investigating", app.now())
+        details = {"findings": [{**FINDING, "patch_checks": {"scope": "passed", "lint": "passed"}, "extra": 1}],
+                   "investigation": [{**GROUP, "entry": {**GROUP["entry"], "extra": 1}}], "usd": 1.1, "status": "ready"}
+        self.assertEqual(self.post({"run": "7" * 24, "status": "ready", "report": "text", "details": details}), 200)
+        self.assertEqual(self.run_page("7" * 24), ("text", {"findings": [FINDING], "investigation": [GROUP], "usd": 1.1}))
+        self.assertEqual(self.post({"run": "8" * 24, "status": "ready", "report": "older worker"}), 200)
+        self.assertEqual(self.run_page("8" * 24), ("older worker", None))
+
+    def test_structured_copies_of_a_wrong_type_or_size_are_refused(self):
+        self.add_run("9" * 24, "completed", "investigating", app.now())
+        refused_copies = [[], {"findings": {}}, {"findings": [{**FINDING, "line": "39"}]}, {"usd": True},
+                          {"wall_s": float("nan")}, {"findings": [{**FINDING, "patch_checks": {"scope": True}}]},
+                          {"investigation": [{**GROUP, "entry": {"confidence": "high"}}]},
+                          {"findings": [{**FINDING, "claim": "x" * app.REPORT_DETAILS_LIMIT}]}]
+        for details in refused_copies:
+            with self.subTest(details=str(details)[:80]):
+                self.assertEqual(self.post({"run": "9" * 24, "status": "ready", "report": "text", "details": details}), 400)
+        self.assertEqual(self.stored_report("9" * 24), ("completed", "investigating", None))
 
     def test_reports_not_back_in_45_minutes_time_out(self):
         def finished_minutes_ago(minutes):

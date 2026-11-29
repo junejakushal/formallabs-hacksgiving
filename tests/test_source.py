@@ -182,6 +182,7 @@ class SourceFlow(unittest.TestCase):
         self.assertEqual((body["status"], body["report"].splitlines()[-1]),
                          ("ready", "- inflate.c:42 in inflate: out-of-bounds write. the write can leave its buffer"))
         self.assertTrue(body["report"].startswith("No investigation agent is installed on this worker."))
+        self.assertIsNone(body["details"])
 
     def test_agent_gets_the_job_and_no_secrets(self):
         agent_command = self.root / "bin" / "formallabs-investigate"
@@ -190,7 +191,7 @@ class SourceFlow(unittest.TestCase):
         self.enterContext(mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9", "ANTHROPIC_API_KEY": "placeholder"}))
         self.enterContext(mock.patch.object(app, "WORKER_KEY", "worker_secret"))
         body = self.investigate_unproven_run(stdout=json.dumps({"status": "failed", "report": "Not reproduced.", "findings": []}))
-        self.assertEqual((body["status"], body["report"]), ("failed", "Not reproduced."))
+        self.assertEqual((body["status"], body["report"], body["details"]), ("failed", "Not reproduced.", {"findings": []}))
         recorded_call = json.loads((self.root / "bin" / "call.json").read_text())
         job = recorded_call["job"]
         self.assertEqual((recorded_call["argv"][0], recorded_call["argv"][2]), ("--job", "--deadline"))
@@ -201,6 +202,13 @@ class SourceFlow(unittest.TestCase):
         self.assertEqual(sorted(recorded_call["environment"]),
                          ["ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "HOME", "LANG", "PATH", "TMPDIR"])
         self.assertNotIn("secret", json.dumps(recorded_call["environment"]))
+
+    def test_report_is_posted_without_a_structured_copy_that_fails_its_check(self):
+        agent_command = self.root / "bin" / "formallabs-investigate"
+        agent_command.write_text(FAKE_ENGINE_SCRIPT)
+        agent_command.chmod(0o755)
+        body = self.investigate_unproven_run(stdout=json.dumps({"status": "ready", "report": "Text.", "findings": [{"line": "9"}]}))
+        self.assertEqual((body["status"], body["report"], body["details"]), ("ready", "Text.", None))
 
     def test_engine_call_is_scrubbed_and_cleaned_up(self):
         with mock.patch.object(app, "ENGINE_DEADLINE_SECONDS", 1), mock.patch.object(verifier, "COMMAND_GRACE_SECONDS", 1):
