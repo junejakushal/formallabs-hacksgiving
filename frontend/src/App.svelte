@@ -1,6 +1,7 @@
 <script>
   import { onMount } from 'svelte';
   import HeroCube from './lib/HeroCube.svelte';
+  import RunReport from './lib/RunReport.svelte';
 
   // Dashboard / Backend state
   let activeSection = $state('overview'); // 'overview' | 'runs' | 'setup' | 'run-detail'
@@ -86,7 +87,7 @@
         if (pushHistory) {
           window.history.pushState({}, '', `/runs/${runId}`);
         }
-        const el = document.getElementById('dashboard');
+        const el = document.querySelector('.console-frame'); // the run page itself, not the section's heading above it
         if (el && !quiet) el.scrollIntoView({ behavior: 'smooth' });
       }
     } finally {
@@ -405,11 +406,16 @@
               </div>
             </div>
 
+            {#if selectedRun.report_status}
+              <RunReport details={selectedRun.report_details} report={selectedRun.report} status={selectedRun.report_status}
+                         placeholder={reportPlaceholder[selectedRun.report_status] || ''} />
+            {/if}
+
             <div class="detail-split">
               <!-- Event Timeline -->
               <div class="detail-pane">
                 <div class="pane-head font-mono-code">WORKER EXECUTION TIMELINE</div>
-                <table class="data-table">
+                <table class="data-table compact-table">
                   <thead>
                     <tr>
                       <th>Time (UTC)</th>
@@ -419,7 +425,7 @@
                   <tbody>
                     {#each selectedRunEvents as ev, idx (idx)}
                       <tr>
-                        <td class="font-mono-code muted">{ev.time}</td>
+                        <td class="font-mono-code muted" title={ev.time}>{ev.time.slice(11, 19)}</td>
                         <td>{ev.message}</td>
                       </tr>
                     {:else}
@@ -438,7 +444,7 @@
                   <p>{selectedRun.result?.summary || 'Waiting for verification results…'}</p>
                 </div>
                 {#if selectedRun.result?.evidence?.[0]?.file}
-                  <table class="data-table">
+                  <table class="data-table compact-table">
                     <thead><tr><th>Unproven at</th><th>Kind</th><th>Function</th><th>Detail</th></tr></thead>
                     <tbody>
                       {#each selectedRun.result.evidence as site, index (index)}
@@ -446,7 +452,7 @@
                           <td class="font-mono-code">{site.file}:{site.line}</td>
                           <td>{site.kind}</td>
                           <td class="font-mono-code">{site.function}</td>
-                          <td>{site.detail}</td>
+                          <td class="muted">{site.detail}</td>
                         </tr>
                       {/each}
                     </tbody>
@@ -457,13 +463,6 @@
               </div>
             </div>
 
-            {#if selectedRun.report_status}
-              <!-- The report as plain text: no markdown is rendered -->
-              <div class="detail-pane report-pane">
-                <div class="pane-head font-mono-code">INVESTIGATION REPORT · {selectedRun.report_status.toUpperCase()}</div>
-                <pre class="evidence-pre report-text font-mono-code">{selectedRun.report || reportPlaceholder[selectedRun.report_status] || ''}</pre>
-              </div>
-            {/if}
           </div>
 
         {:else if authState.githubSignedIn && controlTab === 'runs'}
@@ -1191,25 +1190,28 @@ jobs:
 
   .detail-split {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
     gap: 20px;
+  }
+  .compact-table th, .compact-table td {
+    padding: 8px 10px;
+    font-size: 13px;
+    vertical-align: top;
+  }
+  .compact-table td:last-child {
+    min-width: 14em; /* the event or the detail keeps room to read; a narrow pane scrolls instead */
   }
   @media (max-width: 900px) {
     .detail-split {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
   .detail-pane {
+    overflow-x: auto; /* a wide table scrolls inside its pane on a narrow screen */
     border: 1px solid var(--border-hairline);
     border-radius: 16px;
     padding: 18px;
     background: rgba(255, 255, 255, 0.01);
-  }
-  .report-pane {
-    margin-top: 20px;
-  }
-  .report-text {
-    white-space: pre-wrap;
   }
   .pane-head {
     font-size: 11px;
