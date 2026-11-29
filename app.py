@@ -241,8 +241,7 @@ def verify(run, emit):
     try:
         recipe = snapshot(run, RECIPE, RECIPE_LIMIT)
     except ValueError:  # not a regular file, or over the limit
-        return verifier.error_result(f"The build recipe {RECIPE} is not a file of at most {RECIPE_LIMIT >> 10} KiB.",
-                                FORMA_REVISION)
+        return verifier.error_result(f"The build recipe {RECIPE} is not a file of at most {RECIPE_LIMIT >> 10} KiB.", FORMA_REVISION)
     if recipe is not None:
         return verify_source(run, emit)
     try:
