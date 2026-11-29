@@ -3,13 +3,13 @@
 - `FormaVerifier` proves a checked-in `.formallabs/vir.json` (the pilot flow).
 - `extract_source` unpacks a commit tarball and returns its one top-level directory. It refuses
   links and caps entries and size; `tarfile`'s `data` filter owns the path rules.
-- `run_private` runs a private command with `--deadline`, kills its process group at
-  `deadline + COMMAND_GRACE_SECONDS`, and returns the one JSON object it wrote.
+- `run_private` runs a private command with `--deadline`, stops it at `deadline + COMMAND_GRACE_SECONDS`,
+  kills its process group after every call, and returns the one JSON object it wrote.
 - `source_result` maps the engine's output to a run result: the counts and the unproven sites.
 - `unproven_sites` keeps each site's documented fields, for the run and for the agent's job.
 
 Used by app.py's `verify`, `verify_source` and `investigate` (`grep -n verifier app.py`).
-NOTE. `filter="data"` needs Python 3.12 or later; the Dockerfile has 3.13.
+NOTE. `filter="data"` was added in Python 3.12 and may be backported; the Dockerfile and the Sprite have 3.13.
 NOTE. Output outside the engine's schema 1 is an engine error, never a partial result.
 """
 import gzip
@@ -96,7 +96,7 @@ def extract_source(archive, destination, entry_limit=SOURCE_ENTRY_LIMIT, size_li
                     raise SourceRejected(f"The commit contains a link, {member.name.split('/', 1)[-1]}, "
                                          "which FormalLabs does not extract.")
                 members.append(member)
-            # The data filter refuses absolute paths, `..`, device files and links out of the tree.
+            # The data filter strips leading slashes and refuses device files and paths or links that end outside the destination.
             tar_archive.extractall(destination, members=members, filter="data")
     except tarfile.FilterError as error:
         raise SourceRejected("The commit's archive has an entry FormalLabs does not extract: "
@@ -154,7 +154,7 @@ def source_result(outcome, revision):
         unproven = unproven_sites(outcome)  # each of its documented type, checked below
         counts_valid = all(type(count) is int and count >= 0 for count in (proved, unproven_count, unknown))
         sites_valid = all(type(site[field]) is field_type for site in unproven for field, field_type in UNPROVEN_FIELDS.items())
-        if not counts_valid or not sites_valid or len(unproven) != unproven_count:  # each unproven site is listed once
+        if not counts_valid or not sites_valid or len(unproven) != unproven_count:  # exactly as many sites as the count
             raise ValueError("malformed counts or sites")
     except (KeyError, TypeError, ValueError):
         return error_result(ENGINE_ERROR, revision)

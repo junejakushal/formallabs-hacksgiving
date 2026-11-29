@@ -246,7 +246,7 @@ def engine_environment(work_directory):
 
 
 def verify_source(run, emit, recipe_bytes):
-    """Prove the commit's sources with forma's private engine, from its build recipe (the probed bytes)."""
+    """Prove the commit's tree with forma's private engine, which reads the tree's recipe; the probed `recipe_bytes` go only to the agent's job."""
     work_directory = Path(tempfile.mkdtemp(prefix="formallabs-"))  # holds archive/ (the tree) and tmp/ (scratch)
     (work_directory / "tmp").mkdir()
     investigation_queued = False
