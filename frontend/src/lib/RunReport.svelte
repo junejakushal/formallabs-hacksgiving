@@ -38,7 +38,7 @@
   const groups = $derived(details?.investigation ?? []);
   // The investigated groups: one with a sanitizer-confirmed PoC first, then the model's likely bugs, else in the engine's order
   const investigated = $derived(groups.filter((group) => group.entry).sort((first, second) => groupSortRank(first) - groupSortRank(second)));
-  const uninvestigated = $derived(groups.filter((group) => !group.entry));
+  const uninvestigatedGroups = $derived(groups.filter((group) => !group.entry));
   // PoC sessions shown in no investigated group's row, listed on their own so that none is left out
   const sessionsWithoutRow = $derived(findings.filter((finding) => finding.verdict !== 'confirmed'
     && !investigated.some((group) => attemptsAt(group).includes(finding))));
@@ -47,8 +47,8 @@
     [findings.length, 'PoC sessions'], [confirmed.length, 'sanitizer-confirmed', confirmed.length ? 'bug' : ''],
     [patchesPassed, patchesPassed === 1 ? 'patch passed' : 'patches passed', patchesPassed ? 'passed' : '']
   ].filter(([number]) => number != null) : []);
-  const likelyBugs = $derived(investigated.filter((group) => group.entry.cause === 'likely bug').length);
-  const reportSummary = $derived(report ? markdownBlocks(report).find((block) => block.kind === 'paragraph') : null);
+  const likelyBugCount = $derived(investigated.filter((group) => group.entry.cause === 'likely bug').length);
+  const reportSummaryParagraph = $derived(report ? markdownBlocks(report).find((block) => block.kind === 'paragraph') : null);
   let copiedHex = $state('');
   let nowMilliseconds = $state(Date.now());
   const reportStatusNote = $derived(status === 'ready' ? "This run's worker sent the report without its structured copy, so it is "
@@ -67,13 +67,13 @@
   }
 
   // Line numbers with each run of consecutive lines as one range: 825, 826, 827, 831 as "825–827, 831"
-  function lineRanges(lines) {
+  function formatLineRanges(lines) {
     const ranges = [];
-    for (const line of [...(lines ?? [])].sort((first, second) => first - second)) {
+    for (const line of [...(lines ?? [])].sort((firstLine, secondLine) => firstLine - secondLine)) {
       if (ranges.at(-1)?.[1] === line - 1) ranges.at(-1)[1] = line;
       else ranges.push([line, line]);
     }
-    return ranges.map(([first, last]) => (first === last ? `${first}` : `${first}–${last}`)).join(', ');
+    return ranges.map(([rangeStart, rangeEnd]) => (rangeStart === rangeEnd ? `${rangeStart}` : `${rangeStart}–${rangeEnd}`)).join(', ');
   }
 
   // The PoC attempts at one of the group's lines, for the same harness
@@ -138,10 +138,10 @@
 {/snippet}
 
 {#snippet location(file, lines)}<span class="location font-mono-code">{file}:{lines}</span>{/snippet}
-{#snippet attemptChip(attempt, withLine)}
-  {#if attempt.verdict === 'confirmed'}<span class="host bug small">{@render hostMark()}{withLine ? `${attempt.line}: ` : ''}confirmed</span>
-  {:else if attempt.verdict === 'claimed unreachable'}<span class="model small">{@render modelMark()}{withLine ? `${attempt.line}: ` : ''}unreachable</span>
-  {:else}<span class="tag">{withLine ? `${attempt.line}: ` : ''}{attempt.verdict}</span>{/if}
+{#snippet attemptChip(attempt, includeLine)}
+  {#if attempt.verdict === 'confirmed'}<span class="host bug small">{@render hostMark()}{includeLine ? `${attempt.line}: ` : ''}confirmed</span>
+  {:else if attempt.verdict === 'claimed unreachable'}<span class="model small">{@render modelMark()}{includeLine ? `${attempt.line}: ` : ''}unreachable</span>
+  {:else}<span class="tag">{includeLine ? `${attempt.line}: ` : ''}{attempt.verdict}</span>{/if}
   {#if attempt.submits != null}<span class="quiet">{count(attempt.submits, 'input', 'inputs')}</span>{/if}
 {/snippet}
 <!-- One PoC session in an opened row (group) or in the list below the rows (no group): a confirmed one links to its card;
@@ -151,7 +151,7 @@
     <a class="host bug" href="#confirmed-{confirmed.indexOf(attempt)}">{@render hostMark()}PoC at line {attempt.line}: sanitizer-confirmed, see its card above ↑</a>
   {:else}
     <p class="attempt-line">PoC session at line {attempt.line}: {attempt.verdict}{#if attempt.submits != null}, {count(attempt.submits, 'input', 'inputs')} tried{/if}</p>
-    {#if attempt.claim && (!group || investigated.find((row) => attemptsAt(row).includes(attempt)) === group)}
+    {#if attempt.claim && (!group || investigated.find((candidateGroup) => attemptsAt(candidateGroup).includes(attempt)) === group)}
       <div class="model-panel"><p class="panel-label">{@render modelMark()}The model's argument that no input reaches line {attempt.line}</p>{@render markdown(attempt.claim, 5)}</div>
     {:else if attempt.claim}<p class="quiet">The model's argument for this session is under the first row at line {attempt.line}.</p>{/if}
   {/if}
@@ -169,8 +169,8 @@
     {:else if details && !confirmed.length}
       <p class="note">No PoC input was confirmed by a sanitizer report. A failed proof without one is not a bug, and not a proof of safety.{status === 'failed' ? ' The investigation stopped early; the raw report says why.' : ''}</p>
     {/if}
-    {#if !details && reportSummary}
-      <blockquote class="report-summary"><p class="panel-label">From the agent's report</p><p>{@render inline(reportSummary.parts)}</p></blockquote>
+    {#if !details && reportSummaryParagraph}
+      <blockquote class="report-summary"><p class="panel-label">From the agent's report</p><p>{@render inline(reportSummaryParagraph.parts)}</p></blockquote>
     {/if}
     {#if funnel.length}
       <div class="decisive">
@@ -180,7 +180,7 @@
           {#each funnel as [number, label, tone] (label)}
             <li class={tone}><b>{number}</b> {#if label === 'groups'}<abbr title="A group is the unproven obligations of one kind in one function">groups</abbr>{:else}{label}{/if}</li>
           {/each}
-          {#if likelyBugs}<li class="claimed">{@render modelMark()}{likelyBugs} likely {likelyBugs === 1 ? 'bug' : 'bugs'}, the model's claim</li>{/if}
+          {#if likelyBugCount}<li class="claimed">{@render modelMark()}{likelyBugCount} likely {likelyBugCount === 1 ? 'bug' : 'bugs'}, the model's claim</li>{/if}
         </ol>
       </div>
     {/if}
@@ -241,8 +241,8 @@
     {/each}
 
     <h5>Every failed proof <span class="count">· {investigated.length} of {count(groups.length, 'group', 'groups')} investigated</span></h5>
-    {#each groupByReason(uninvestigated, (group) => group.status) as [reason, groupsCut] (reason)}
-      <p class="section-note">{count(groupsCut.length, 'group was', 'groups were')} not investigated. The agent's reason: “{reason}”. They are listed under “Not investigated” below.</p>
+    {#each groupByReason(uninvestigatedGroups, (group) => group.status) as [reason, groupsSkipped] (reason)}
+      <p class="section-note">{count(groupsSkipped.length, 'group was', 'groups were')} not investigated. The agent's reason: “{reason}”. They are listed under “Not investigated” below.</p>
     {/each}
     {#if investigated.length}
       <p class="legend"><span><span class="model small">{@render modelMark()}model</span> the model's claim, not checked</span>
@@ -254,7 +254,7 @@
           {@const attempts = attemptsAt(group)}
           <details class="row" class:likely={group.entry.cause === 'likely bug'}>
             <summary class="row-summary">
-              {@render location(group.file, lineRanges(group.lines))}
+              {@render location(group.file, formatLineRanges(group.lines))}
               <code class="function">{group.function}</code>
               <span class="kind">{group.kind}</span>
               <span class="verdict"><span class="confidence">{group.entry.confidence != null ? `${Math.round(group.entry.confidence * 100)}%` : ''}</span><span class="model">{@render modelMark()}{group.entry.cause}</span></span>
@@ -286,14 +286,14 @@
     {/if}
 
     {#if details.not_investigated?.length}
-      <h5>Not investigated <span class="count">· {uninvestigated.length ? `${count(uninvestigated.length, 'group', 'groups')} (${count(details.not_investigated.length, 'entry', 'entries')})` : count(details.not_investigated.length, 'entry', 'entries')}</span></h5>
+      <h5>Not investigated <span class="count">· {uninvestigatedGroups.length ? `${count(uninvestigatedGroups.length, 'group', 'groups')} (${count(details.not_investigated.length, 'entry', 'entries')})` : count(details.not_investigated.length, 'entry', 'entries')}</span></h5>
       <!-- A reason that cut whole groups lists those groups; any other reason (no harness, no time for a PoC session) its entries -->
       {#each groupByReason(details.not_investigated, (entry) => entry.reason) as [reason, entries] (reason)}
-        {@const groupsCut = uninvestigated.filter((group) => group.status === reason)}
-        <details><summary>{groupsCut.length ? `${count(groupsCut.length, 'group', 'groups')} (${count(entries.length, 'entry', 'entries')})` : count(entries.length, 'entry', 'entries')}. The agent's reason: “{reason}”</summary>
+        {@const groupsSkipped = uninvestigatedGroups.filter((group) => group.status === reason)}
+        <details><summary>{groupsSkipped.length ? `${count(groupsSkipped.length, 'group', 'groups')} (${count(entries.length, 'entry', 'entries')})` : count(entries.length, 'entry', 'entries')}. The agent's reason: “{reason}”</summary>
           <ul class="compact">
-            {#if groupsCut.length}
-              {#each groupsCut as group, index (index)}<li><span class="font-mono-code">{group.file}:{lineRanges(group.lines)}</span> <span class="quiet">{group.function} · {group.kind}</span></li>{/each}
+            {#if groupsSkipped.length}
+              {#each groupsSkipped as group, index (index)}<li><span class="font-mono-code">{group.file}:{formatLineRanges(group.lines)}</span> <span class="quiet">{group.function} · {group.kind}</span></li>{/each}
             {:else}
               {#each entries as entry, index (index)}<li><span class="font-mono-code">{entry.file}:{entry.line}</span> <span class="quiet">{entry.kind}</span></li>{/each}
             {/if}

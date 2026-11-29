@@ -143,7 +143,7 @@
   }
 
   // The run page's one line under its title: the run, the engine and the proof run, then the investigation's time and cost
-  function runSummaryLine(run) {
+  function formatRunSummaryLine(run) {
     const engine = [run.result?.engine || 'Forma SMT', run.result?.revision].filter(Boolean).join(' ');
     return [`Run ${run.id}`, run.ref, `job #${run.job}, attempt ${run.attempt}`, engine, `proof run ${run.duration || '—'}`,
       run.report_details?.wall_s != null && `investigation ${formatDuration(run.report_details.wall_s)}`,
@@ -430,7 +430,7 @@
                   {/if}
                 </div>
               </div>
-              <p class="detail-sub font-mono-code">{runSummaryLine(selectedRun)}</p>
+              <p class="detail-sub font-mono-code">{formatRunSummaryLine(selectedRun)}</p>
             </div>
 
             {#if selectedRun.report_status}
