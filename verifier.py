@@ -138,7 +138,7 @@ def run_private(command, arguments, deadline, environment, scratch):
 def source_result(outcome, revision):
     try:
         status, message = outcome["status"], outcome["message"]
-        if outcome["schema"] != 1 or not isinstance(message, str):
+        if type(outcome["schema"]) is not int or outcome["schema"] != 1 or not isinstance(message, str):
             raise ValueError("not schema 1")
         if status in ("recipe_error", "build_error"):
             reason = "The build recipe was rejected" if status == "recipe_error" else "The project did not build"
@@ -148,13 +148,14 @@ def source_result(outcome, revision):
         proved, unproven_count, unknown = (outcome["counts"][name] for name in ("proved", "unproven", "unknown"))
         # Keep only the documented fields of each site, each of its documented type.
         unproven = [{field: site[field] for field in UNPROVEN_FIELDS} for site in outcome["unproven"]]
-        if not all(type(count) is int and count >= 0 for count in (proved, unproven_count, unknown)) or not all(
-                type(site[field]) is kind for site in unproven for field, kind in UNPROVEN_FIELDS.items()):
+        counts_valid = all(type(count) is int and count >= 0 for count in (proved, unproven_count, unknown))
+        sites_valid = all(type(site[field]) is kind for site in unproven for field, kind in UNPROVEN_FIELDS.items())
+        if not counts_valid or not sites_valid or len(unproven) != unproven_count:  # each unproven site is listed once
             raise ValueError("malformed counts or sites")
     except (KeyError, TypeError, ValueError):
         return error_result(ENGINE_ERROR, revision)
-    # A run stopped at its deadline is never Proved: some obligations were not attempted.
-    verdict = "Unproven" if unproven_count else "Proved" if status == "ok" and not unknown else "Inconclusive"
+    # Proved needs a finished run that proved something: a run stopped at its deadline left obligations unattempted.
+    verdict = "Unproven" if unproven_count else "Proved" if status == "ok" and proved and not unknown else "Inconclusive"
     summary = f"{proved} proved, {unproven_count} unproven, {unknown} inconclusive."
     if status == "deadline":
         summary += " Forma stopped at its deadline."

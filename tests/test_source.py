@@ -136,6 +136,7 @@ class SourceFlow(unittest.TestCase):
              "3 proved, 101 unproven, 0 inconclusive. The first 100 unproven sites are listed."),
             ({"stdout": engine_output()}, "Proved", "12 proved, 0 unproven, 0 inconclusive."),
             ({"stdout": engine_output(counts=(2, 0, 1))}, "Inconclusive", "2 proved, 0 unproven, 1 inconclusive."),
+            ({"stdout": engine_output(counts=(0, 0, 0))}, "Inconclusive", "0 proved, 0 unproven, 0 inconclusive."),
             ({"stdout": engine_output("deadline", (5, 0, 0))}, "Inconclusive",
              "5 proved, 0 unproven, 0 inconclusive. Forma stopped at its deadline."),
             ({"stdout": engine_output("deadline", (0, 1, 4), unproven=[UNPROVEN_SITE])}, "Unproven",
@@ -149,6 +150,8 @@ class SourceFlow(unittest.TestCase):
             ({"stdout": "not json"}, None, verifier.ENGINE_ERROR),
             ({"stdout": json.dumps({"schema": 1, "status": "ok", "message": ""})}, None, verifier.ENGINE_ERROR),
             ({"stdout": engine_output(counts=(0, 1, 0), unproven=[{**UNPROVEN_SITE, "line": "42"}])}, None, verifier.ENGINE_ERROR),
+            ({"stdout": engine_output(counts=(3, 0, 0), unproven=[UNPROVEN_SITE])}, None, verifier.ENGINE_ERROR),
+            ({"stdout": engine_output().replace('"schema": 1', '"schema": true')}, None, verifier.ENGINE_ERROR),
         ]
         for behaviour, verdict, summary in cases:
             with self.subTest(summary=summary, behaviour=str(behaviour)[:80]):
