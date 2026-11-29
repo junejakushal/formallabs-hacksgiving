@@ -1,3 +1,18 @@
+"""FormalLabs: the dashboard on a Fly Machine and the worker on a Fly Sprite, in one file.
+
+What it does:
+- Dashboard (default mode): takes runs from GitHub Actions (OIDC or a CI key), dispatches each to
+  the worker with a per-repository GitHub App token, and stores and shows the verdict and events.
+- Worker (`FORMALLABS_WORKER_ONLY=1`): `/internal/verify` reads the pushed commit. With a build
+  recipe (`.formallabs/build.json`) it downloads the commit's source and runs forma's private
+  engine on it; with only `.formallabs/vir.json` it proves that artifact (the pilot flow); with
+  neither the run is skipped.
+
+NOTE. The private commands live under `FORMALLABS_FORMA_ROOT/bin`. This file never reads that
+      checkout; verifier.py runs them.
+NOTE. `FORMALLABS_LOCAL_FIXTURE=1` reads the commit from the worker's working directory, a local
+      git clone, instead of from GitHub.
+"""
 import base64
 import hashlib
 import hmac
@@ -6,8 +21,11 @@ import mimetypes
 import os
 import re
 import secrets
+import shutil
 import sqlite3
 import subprocess
+import sys
+import tempfile
 import threading
 import time
 from contextlib import closing, contextmanager
@@ -23,6 +41,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 import github_access as github
+import verifier
 from verifier import FormaVerifier
 
 REPO = os.getenv("FORMALLABS_REPO", "demo/formallabs-hacksgiving").lower()
@@ -43,6 +62,10 @@ FORMA_REPO_ID = int(os.getenv("FORMALLABS_FORMA_REPO_ID", "0"))
 ALERT_REPO_ID = int(os.getenv("FORMALLABS_ALERT_REPO_ID", "0"))
 VIR = ".formallabs/vir.json"
 VIR_LIMIT = 256 * 1024
+RECIPE = ".formallabs/build.json"
+RECIPE_LIMIT = 64 * 1024
+SOURCE_ARCHIVE_LIMIT = 64 * 1024 ** 2
+ENGINE_DEADLINE = 25  # with the engine's grace, the call ends well inside the dashboard's 50 s wait
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 
 
@@ -91,14 +114,18 @@ def init():
         conn.execute("UPDATE runs SET status='queued', started=NULL WHERE status='running'")
 
 
-def request(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024):
+def fetch(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024):
     payload = json.dumps(data).encode() if data is not None else None
     req = Request(url, data=payload, headers={"Content-Type": "application/json", **(headers or {})})
     with urlopen(req, timeout=timeout) as response:
         body = response.read(max_bytes + 1)
     if len(body) > max_bytes:
         raise ValueError("API response exceeds limit")
-    return json.loads(body)
+    return body
+
+
+def request(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024):
+    return json.loads(fetch(url, data, headers, timeout, max_bytes))
 
 
 def snapshot(run, path, limit):
@@ -161,18 +188,72 @@ def hold(method):
         subprocess.run(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
 
 
+def commit_archive(run):
+    """The commit's source as a gzipped tarball, at the exact SHA."""
+    if token := run.get("github_token"):
+        # GitHub answers with a redirect to codeload.github.com, which urllib follows.
+        return fetch(f"{github.API}/repos/{run['repo']}/tarball/{run['sha']}", timeout=15,
+                     headers={"Authorization": f"Bearer {token}", "User-Agent": "FormalLabs/1.0"},
+                     max_bytes=SOURCE_ARCHIVE_LIMIT)
+    archive = subprocess.run(["git", "archive", "--format=tar.gz", "--prefix=source/", run["sha"]],
+                             capture_output=True, check=True, timeout=15).stdout
+    if len(archive) > SOURCE_ARCHIVE_LIMIT:
+        raise ValueError("Archive exceeds limit")
+    return archive
+
+
+def engine_environment(work):
+    """The private commands' environment: an allowlist with no token and no worker key."""
+    scratch = str(work / "tmp")
+    return {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": scratch, "TMPDIR": scratch}
+
+
+def verify_source(run, emit):
+    """Prove the commit's sources with forma's private engine, from its build recipe."""
+    work = Path(tempfile.mkdtemp(prefix="formallabs-"))  # holds archive/ (the tree) and tmp/ (scratch)
+    (work / "tmp").mkdir()
+    try:
+        emit("Downloading the commit's source")
+        try:
+            archive = commit_archive(run)
+        except ValueError:
+            raise verifier.SourceRejected(f"The commit's archive exceeds {SOURCE_ARCHIVE_LIMIT >> 20} MiB.") from None
+        tree = verifier.extract_source(archive, work / "archive")
+        emit("Proving the commit's sources with Forma SMT")
+        outcome = verifier.run_private(Path(FORMA_ROOT, "bin", "formallabs-verify"),
+                                       ["--source", str(tree), "--recipe", str(tree / RECIPE)],
+                                       ENGINE_DEADLINE, engine_environment(work), work / "tmp")
+        return verifier.source_result(outcome, FORMA_REVISION)
+    except verifier.SourceRejected as error:
+        return verifier.errored(str(error), FORMA_REVISION)
+    except verifier.PrivateCommandFailed as error:
+        print(f"Forma engine failed for {run['repo']}@{run['sha']}: {error}", file=sys.stderr)
+        return verifier.errored(verifier.ENGINE_ERROR, FORMA_REVISION)
+    finally:
+        shutil.rmtree(work)
+
+
 def verify(run, emit):
     if not FORMA_ROOT or (FORMA_REPO_ID and not LOCAL and run.get("repo_id") != FORMA_REPO_ID):
         return {"engine": "Forma SMT", "skipped": True, "flagged": False,
                 "summary": "Forma is not enabled for this repository."}
+    if not run.get("github_token") and not LOCAL:
+        return verifier.errored("The worker has no access to this repository.", FORMA_REVISION)
+    try:
+        recipe = snapshot(run, RECIPE, RECIPE_LIMIT)
+    except ValueError:  # not a regular file, or over the limit
+        return verifier.errored(f"The build recipe {RECIPE} is not a file of at most {RECIPE_LIMIT >> 10} KiB.",
+                                FORMA_REVISION)
+    if recipe is not None:
+        return verify_source(run, emit)
     try:
         artifact = snapshot(run, VIR, VIR_LIMIT)
     except ValueError:
         artifact = b""
     if artifact is None:
-        emit("No VIR artifact at this commit")
+        emit("No build recipe or VIR artifact at this commit")
         return {"engine": "Forma SMT", "skipped": True, "flagged": False,
-                "summary": "No .formallabs/vir.json artifact at this commit."}
+                "summary": f"No {RECIPE} or {VIR} at this commit."}
     if not artifact or len(artifact) > VIR_LIMIT:
         return {"engine": "Forma SMT", "revision": FORMA_REVISION, "flagged": False,
                 "input_error": True, "summary": "The VIR artifact is malformed or exceeds 256 KiB."}
@@ -211,9 +292,9 @@ def process(run):
             status = "skipped"
     except Exception:
         status = "errored"
-        result = {"engine": "Forma SMT", "summary": "Could not retrieve or verify the VIR artifact."}
+        result = {"engine": "Forma SMT", "summary": "Could not retrieve or verify this commit."}
         emit(result["summary"])
-    should_notify = result.get("verdict") == "Flagged" and (not ALERT_REPO_ID or run["repo_id"] == ALERT_REPO_ID or run["repo_id"] is not None)
+    should_notify = result.get("flagged") and (not ALERT_REPO_ID or run["repo_id"] == ALERT_REPO_ID or run["repo_id"] is not None)
     recipient = resolve_recipient(dict(run), gh_token) if should_notify else ""
     notification = notify(run, recipient) if should_notify else "Not needed"
     with db() as conn:

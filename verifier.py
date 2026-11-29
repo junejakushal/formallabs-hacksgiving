@@ -1,7 +1,45 @@
-"""Bounded Forma verifier adapter."""
+"""Engine-facing parts of the worker: the commit's source tree and forma's private commands.
+
+- `FormaVerifier` proves a checked-in `.formallabs/vir.json` (the pilot flow, kept for commits
+  without a build recipe).
+- `extract_source` unpacks a commit tarball into a new directory and returns its one top-level
+  directory. It refuses links and caps the member count and size; the standard library's `data`
+  filter owns the path rules (absolute paths, `..`, device files).
+- `run_private` runs a private command with `--deadline`, kills its process group at
+  `deadline + COMMAND_GRACE`, and returns the one JSON object it wrote.
+- `source_result` maps the engine's output to a run result: the counts, and the unproven sites by
+  file and line. The engine's message is shown only for a rejected recipe or a failed build.
+
+Used by app.py: `verify` (`FormaVerifier`, `errored`) and `verify_source` (the other three).
+NOTE. `filter="data"` needs Python 3.12 or later; the Dockerfile has 3.13.
+NOTE. Output outside the engine's schema 1 is an engine error, never a partial result.
+"""
+import gzip
+import io
 import json
+import os
+import signal
+import subprocess
+import tarfile
+import zlib
 from collections.abc import Callable, Mapping
 from typing import Protocol
+
+SOURCE_FILE_LIMIT = 30000
+SOURCE_SIZE_LIMIT = 1024 ** 3
+COMMAND_GRACE = 10  # the engine's own hard stop is 5 s past its deadline, and it still writes JSON
+EVIDENCE_LIMIT = 100
+MESSAGE_LIMIT = 500
+ENGINE_ERROR = "Forma could not verify this commit."
+UNPROVEN_FIELDS = {"harness": str, "file": str, "line": int, "function": str, "kind": str, "detail": str}
+
+
+class SourceRejected(Exception):
+    """The commit's archive is not extracted; the message is the plain reason shown on the run."""
+
+
+class PrivateCommandFailed(Exception):
+    """A private command overran its timeout, exited non-zero or wrote no JSON object."""
 
 
 class Verifier(Protocol):
@@ -38,3 +76,90 @@ class FormaVerifier:
         return {"engine": "Forma SMT", "revision": self.revision, "flagged": verdict == "Flagged",
                 "verdict": verdict, "obligations": counts,
                 "summary": f"{counts['proved']} proved, {counts['failed']} flagged, {counts['unknown']} inconclusive."}
+
+
+def errored(summary, revision=""):
+    return {"engine": "Forma SMT", "revision": revision, "flagged": False, "input_error": True, "summary": summary}
+
+
+def extract_source(archive, destination, file_limit=SOURCE_FILE_LIMIT, size_limit=SOURCE_SIZE_LIMIT):
+    try:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
+            members, total_size = [], 0
+            for member in bundle:
+                total_size += member.size
+                if len(members) == file_limit:
+                    raise SourceRejected(f"The commit's archive has more than {file_limit} entries.")
+                if total_size > size_limit:
+                    raise SourceRejected(f"The commit has more than {size_limit / 2 ** 20:g} MiB of files.")
+                if member.issym() or member.islnk():
+                    raise SourceRejected(f"The commit contains a link, {member.name.split('/', 1)[-1]}, "
+                                         "which FormalLabs does not extract.")
+                members.append(member)
+            # The data filter refuses absolute paths, `..`, device files and links out of the tree.
+            bundle.extractall(destination, members=members, filter="data")
+    except tarfile.FilterError as error:
+        raise SourceRejected("The commit's archive has an entry FormalLabs does not extract: "
+                             f"{error.tarinfo.name.split('/', 1)[-1]}.") from None
+    except (tarfile.ReadError, EOFError, zlib.error, gzip.BadGzipFile):
+        raise SourceRejected("The commit's archive could not be read.") from None
+    top = list(destination.iterdir()) if destination.exists() else []
+    if len(top) != 1 or not top[0].is_dir():
+        raise SourceRejected("The commit's archive does not hold one top-level directory.")
+    return top[0]
+
+
+def run_private(command, arguments, deadline, environment, scratch):
+    try:
+        process = subprocess.Popen([str(command), *arguments, "--deadline", str(deadline)], cwd=scratch,
+                                   env=environment, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                   start_new_session=True)
+    except OSError as error:  # for example a runtime without this command
+        raise PrivateCommandFailed(f"{command.name} could not start: {error}") from None
+    with process:
+        try:
+            output, _ = process.communicate(timeout=deadline + COMMAND_GRACE)
+        except subprocess.TimeoutExpired:
+            raise PrivateCommandFailed(f"{command.name} did not finish within {deadline + COMMAND_GRACE} s") from None
+        finally:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)  # leave no compiler or jail of the command behind
+            except ProcessLookupError:
+                pass  # the whole group had already exited
+    try:
+        outcome = json.loads(output)
+    except ValueError:
+        outcome = None
+    if process.returncode != 0 or not isinstance(outcome, dict):
+        raise PrivateCommandFailed(f"{command.name} exited with {process.returncode} or wrote no JSON object")
+    return outcome
+
+
+def source_result(outcome, revision):
+    try:
+        status, message = outcome["status"], outcome["message"]
+        if outcome["schema"] != 1 or not isinstance(message, str):
+            raise ValueError("not schema 1")
+        if status in ("recipe_error", "build_error"):
+            reason = "The build recipe was rejected" if status == "recipe_error" else "The project did not build"
+            return errored(f"{reason}: {message[:MESSAGE_LIMIT]}", revision)
+        if status not in ("ok", "deadline"):
+            raise ValueError(f"status {status}")
+        proved, unproven_count, unknown = (outcome["counts"][name] for name in ("proved", "unproven", "unknown"))
+        # Keep only the documented fields of each site, each of its documented type.
+        unproven = [{field: site[field] for field in UNPROVEN_FIELDS} for site in outcome["unproven"]]
+        if not all(type(count) is int and count >= 0 for count in (proved, unproven_count, unknown)) or not all(
+                type(site[field]) is kind for site in unproven for field, kind in UNPROVEN_FIELDS.items()):
+            raise ValueError("malformed counts or sites")
+    except (KeyError, TypeError, ValueError):
+        return errored(ENGINE_ERROR, revision)
+    # A run stopped at its deadline is never Proved: some obligations were not attempted.
+    verdict = "Unproven" if unproven_count else "Proved" if status == "ok" and not unknown else "Inconclusive"
+    summary = f"{proved} proved, {unproven_count} unproven, {unknown} inconclusive."
+    if status == "deadline":
+        summary += " Forma stopped at its deadline."
+    if len(unproven) > EVIDENCE_LIMIT:
+        summary += f" The first {EVIDENCE_LIMIT} unproven sites are listed."
+    return {"engine": "Forma SMT", "revision": revision, "flagged": unproven_count > 0, "verdict": verdict,
+            "obligations": {"proved": proved, "unproven": unproven_count, "unknown": unknown},
+            "evidence": unproven[:EVIDENCE_LIMIT], "summary": summary}
