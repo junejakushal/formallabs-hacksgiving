@@ -79,6 +79,7 @@ class FormaVerifier:
 
 
 def errored(summary, revision=""):
+    """An errored run result whose summary is the plain reason."""
     return {"engine": "Forma SMT", "revision": revision, "flagged": False, "input_error": True, "summary": summary}
 
 
@@ -86,13 +87,14 @@ def extract_source(archive, destination, file_limit=SOURCE_FILE_LIMIT, size_limi
     try:
         with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
             members, total_size = [], 0
-            for member in bundle:
+            for member in bundle:  # check every member before extracting any
                 total_size += member.size
                 if len(members) == file_limit:
                     raise SourceRejected(f"The commit's archive has more than {file_limit} entries.")
                 if total_size > size_limit:
                     raise SourceRejected(f"The commit has more than {size_limit / 2 ** 20:g} MiB of files.")
                 if member.issym() or member.islnk():
+                    # Name the path as the repository does, without the archive's top directory.
                     raise SourceRejected(f"The commit contains a link, {member.name.split('/', 1)[-1]}, "
                                          "which FormalLabs does not extract.")
                 members.append(member)
@@ -103,6 +105,7 @@ def extract_source(archive, destination, file_limit=SOURCE_FILE_LIMIT, size_limi
                              f"{error.tarinfo.name.split('/', 1)[-1]}.") from None
     except (tarfile.ReadError, EOFError, zlib.error, gzip.BadGzipFile):
         raise SourceRejected("The commit's archive could not be read.") from None
+    # GitHub's archives hold one directory, `owner-repo-sha7/`; the local mode's holds `source/`.
     top = list(destination.iterdir()) if destination.exists() else []
     if len(top) != 1 or not top[0].is_dir():
         raise SourceRejected("The commit's archive does not hold one top-level directory.")
