@@ -193,12 +193,15 @@
     {#each confirmed as finding, index (index)}
       {@const [message, ...frames] = (finding.sanitizer ?? '').split('\n')}
       {@const checkResults = Object.values(finding.patch_checks ?? {})}
+      <!-- The host's patch badge and bar show only when it ran its checks, and say "failed" only when one failed -->
+      {@const patchCheckSummary = finding.patch_checked ? 'Patch passed every check'
+        : checkResults.some((result) => result.startsWith('failed')) ? 'Patch failed a check' : 'Not every patch check ran'}
       <article class="card" id="confirmed-{index}">
         <div class="card-head">
           <p>{@render location(finding.file, finding.line)} <span class="meta">in <code>{finding.function}</code> · {finding.kind}</span></p>
           <p class="badges">
             <span class="host bug">{@render hostMark()}Sanitizer-confirmed</span>
-            {#if finding.patch_checks}<span class="host {finding.patch_checked ? 'passed' : 'warn'}">{@render hostMark()}{finding.patch_checked ? 'Patch passed every check' : 'Patch failed a check'}</span>{/if}
+            {#if checkResults.length}<span class="host {finding.patch_checked ? 'passed' : 'warn'}">{@render hostMark()}{patchCheckSummary}</span>{/if}
           </p>
         </div>
         {#if message}<p class="headline">{message}</p>{/if}
@@ -226,7 +229,7 @@
             {:else}<h6>No patch was written.</h6>{/if}
           </div>
         </div>
-        {#if finding.patch_checks}
+        {#if checkResults.length}
           <div class="host-bar" class:passed={finding.patch_checked}>
             <p class="host-bar-title">{@render hostMark()}The patch, checked by the host: {checkResults.filter((result) => result === 'passed').length} of {count(checkResults.length, 'check', 'checks')} passed</p>
             <ul class="checks">
