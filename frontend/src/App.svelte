@@ -1,7 +1,7 @@
 <script>
   import { onMount, tick } from 'svelte';
   import HeroCube from './lib/HeroCube.svelte';
-  import RunReport from './lib/RunReport.svelte';
+  import RunReport, { formatDuration } from './lib/RunReport.svelte';
 
   // Dashboard / Backend state
   let activeSection = $state('overview'); // 'overview' | 'runs' | 'setup' | 'run-detail'
@@ -131,13 +131,23 @@
     return run.status.charAt(0).toUpperCase() + run.status.slice(1);
   }
 
-  // The run page's headline badge once the investigation's structured copy is in: whether a sanitizer confirmed a bug.
-  // "No bug confirmed" only for a finished investigation; one that stopped early gets no badge.
+  // The run page's headline badge: with the investigation's structured copy, whether a sanitizer confirmed a bug ("No bug
+  // confirmed" only for a finished investigation); without it, the report's state, never an outcome read from its text.
   function investigationOutcome(run) {
     const findings = run.report_details?.findings;
-    if (!findings) return null;
-    if (findings.some((finding) => finding.verdict === 'confirmed')) return { label: 'Bug confirmed', tone: 'bug' };
-    return run.report_status === 'ready' ? { label: 'No bug confirmed', tone: 'none' } : null;
+    if (findings?.some((finding) => finding.verdict === 'confirmed')) return { label: 'Bug confirmed', tone: 'bug' };
+    if (findings && run.report_status === 'ready') return { label: 'No bug confirmed', tone: 'none' };
+    return { investigating: { label: 'Investigating…', tone: 'pending' }, ready: { label: 'Report ready', tone: 'none' },
+      failed: { label: 'Investigation failed', tone: 'none' }, skipped: { label: 'Investigation skipped', tone: 'none' },
+      'timed out': { label: 'No report', tone: 'none' } }[run.report_status] ?? null;
+  }
+
+  // The run page's one line under its title: the run, the engine and the proof run, then the investigation's time and cost
+  function runSummaryLine(run) {
+    const engine = [run.result?.engine || 'Forma SMT', run.result?.revision].filter(Boolean).join(' ');
+    return [`Run ${run.id}`, run.ref, `job #${run.job}, attempt ${run.attempt}`, engine, `proof run ${run.duration || '—'}`,
+      run.report_details?.wall_s != null && `investigation ${formatDuration(run.report_details.wall_s)}`,
+      run.report_details?.usd != null && `$${run.report_details.usd.toFixed(2)} model cost`].filter(Boolean).join(' · ');
   }
 
   // The engine's unproven sites by what may go wrong there, so that each explanation is shown once, above its sites
@@ -403,22 +413,14 @@
               </button>
 
               <div class="detail-title-row">
-                <div>
-                  <h3 class="detail-title font-mono-code">
-                    {selectedRun.repo} <span class="muted">@</span> {selectedRun.sha.slice(0, 7)}
-                  </h3>
-                  <p class="detail-sub font-mono-code">
-                    Run ID: {selectedRun.id} · Ref: {selectedRun.ref} · Job #{selectedRun.job} (Attempt {selectedRun.attempt})
-                  </p>
-                  <p class="detail-sub font-mono-code">
-                    {selectedRun.result?.engine || 'Forma SMT'} {selectedRun.result?.revision || ''} · proof run {selectedRun.duration || '—'}
-                  </p>
-                </div>
+                <h3 class="detail-title font-mono-code">
+                  {selectedRun.repo} <span class="nowrap"><span class="muted">@</span> {selectedRun.sha.slice(0, 7)}</span>
+                </h3>
                 <div class="detail-badges">
                   <!-- With an investigation, its outcome leads and the engine's verdict is a grey chip: unproven is not a bug -->
                   {#if selectedRun.report_status}
                     {@const outcome = investigationOutcome(selectedRun)}
-                    {#if outcome}<span class="outcome-pill {outcome.tone}">{outcome.label}</span>{/if}
+                    {#if outcome}<span class="outcome-pill {outcome.tone}">{#if outcome.tone === 'pending'}<span class="spinner" aria-hidden="true"></span>{/if}{outcome.label}</span>{/if}
                     <span class="engine-chip font-mono-code">{selectedRun.result?.engine || 'Forma SMT'}: {statusLabel(selectedRun)}</span>
                   {:else}
                     <span class="status-badge {statusClass(selectedRun)}">
@@ -428,6 +430,7 @@
                   {/if}
                 </div>
               </div>
+              <p class="detail-sub font-mono-code">{runSummaryLine(selectedRun)}</p>
             </div>
 
             {#if selectedRun.report_status}
@@ -436,11 +439,11 @@
                          unprovenCount={selectedRun.result?.obligations?.unproven} investigationStartedAt={selectedRun.finished} />
             {/if}
 
+            <!-- The timeline, then the engine's summary and its sites, one under the other at full width -->
             <div class="detail-split">
-              <!-- Event Timeline -->
               <div class="detail-pane">
-                <div class="pane-head font-mono-code">WORKER EXECUTION TIMELINE</div>
-                <table class="data-table compact-table">
+                <h5 class="pane-title">Worker timeline</h5>
+                <table class="data-table compact-table timeline-table">
                   <thead>
                     <tr>
                       <th>Time (UTC)</th>
@@ -462,13 +465,15 @@
                 </table>
               </div>
 
-              <!-- Evidence & Summary -->
               <div class="detail-pane">
-                <div class="pane-head font-mono-code">CHECK SUMMARY & EVIDENCE</div>
+                <h5 class="pane-title">Check summary and evidence</h5>
                 <div class="summary-callout">
                   <p>{selectedRun.result?.summary || 'Waiting for verification results…'}</p>
                 </div>
                 {#if selectedRun.result?.evidence?.[0]?.file}
+                  <!-- Collapsed under an investigation report, which already shows these sites -->
+                  <details class="evidence-details" open={!selectedRun.report_status}>
+                  <summary>Show {selectedRun.result.evidence.length} unproven {selectedRun.result.evidence.length === 1 ? 'site' : 'sites'}</summary>
                   <table class="data-table compact-table evidence-table">
                     <thead><tr><th>Unproven at</th><th>Function</th></tr></thead>
                     {#each sitesByDetail(selectedRun.result.evidence) as group, groupIndex (groupIndex)}
@@ -480,6 +485,7 @@
                       </tbody>
                     {/each}
                   </table>
+                  </details>
                 {:else}
                   <pre class="evidence-pre font-mono-code">{JSON.stringify(selectedRun.result?.evidence ?? selectedRun.result?.obligations ?? [], null, 2)}</pre>
                 {/if}
@@ -1003,7 +1009,7 @@ jobs:
 
   .console-breadcrumb {
     font-size: 12px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     display: flex;
     align-items: center;
     gap: 6px;
@@ -1182,7 +1188,7 @@ jobs:
 
   /* Run Detail */
   .detail-header {
-    margin-bottom: 24px;
+    margin-bottom: 18px;
   }
   .back-btn {
     background: transparent;
@@ -1190,7 +1196,7 @@ jobs:
     color: var(--text-secondary);
     font-size: 12.5px;
     cursor: pointer;
-    margin-bottom: 14px;
+    margin-bottom: 8px;
     padding: 0;
   }
   .back-btn:hover {
@@ -1198,10 +1204,11 @@ jobs:
   }
   .detail-title-row {
     display: flex;
-    align-items: flex-start;
+    align-items: center;
     justify-content: space-between;
-    gap: 16px;
+    gap: 8px 16px;
     flex-wrap: wrap;
+    margin-bottom: 6px;
   }
   .detail-title {
     font-size: 20px;
@@ -1237,10 +1244,29 @@ jobs:
     background: #be123c;
     color: #ffffff;
   }
-  .outcome-pill.none {
+  .outcome-pill.none, .outcome-pill.pending {
     border: 1px solid var(--border-strong);
     background: rgba(255, 255, 255, 0.08);
     color: #e4e4e7;
+  }
+  .outcome-pill.pending {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    border-color: #7dd3fc;
+  }
+  .spinner {
+    width: 13px;
+    height: 13px;
+    border: 2px solid #7dd3fc;
+    border-top-color: transparent;
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none; } }
+  .nowrap {
+    white-space: nowrap;
   }
   .engine-chip {
     padding: 3px 10px;
@@ -1252,9 +1278,38 @@ jobs:
 
   .detail-split {
     display: grid;
-    grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
-    align-items: start; /* each pane as tall as its own content */
-    gap: 20px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+  .pane-title {
+    margin-bottom: 10px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #fafafa;
+  }
+  .timeline-table th:first-child {
+    width: 8em;
+    white-space: nowrap;
+  }
+  .evidence-details > summary {
+    display: inline-flex;
+    padding: 5px 12px;
+    border: 1px solid var(--border-strong);
+    border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    font-size: 14px;
+    color: #e4e4e7;
+    cursor: pointer;
+  }
+  .evidence-details > summary:hover {
+    background: rgba(255, 255, 255, 0.1);
+  }
+  .evidence-details > summary:focus-visible {
+    outline: 2px solid #7dd3fc;
+    outline-offset: 2px;
+  }
+  .evidence-details[open] > summary {
+    margin-bottom: 8px;
   }
   .evidence-table {
     table-layout: fixed; /* long names wrap inside their column instead of widening the table */
@@ -1279,11 +1334,6 @@ jobs:
   }
   .compact-table td:last-child {
     min-width: 14em; /* the event or the detail keeps room to read; a narrow pane scrolls instead */
-  }
-  @media (max-width: 900px) {
-    .detail-split {
-      grid-template-columns: minmax(0, 1fr);
-    }
   }
   .detail-pane {
     overflow-x: auto; /* a wide table scrolls inside its pane on a narrow screen */
