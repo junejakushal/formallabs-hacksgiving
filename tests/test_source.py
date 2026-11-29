@@ -174,9 +174,9 @@ class SourceFlow(unittest.TestCase):
 
 class Dashboard(unittest.TestCase):
     def test_flagged_run_without_a_recipient_is_recorded(self):
-        flagged = {"engine": "Forma SMT", "flagged": True, "verdict": "Flagged", "summary": "1 flagged."}
+        flagged_result = {"engine": "Forma SMT", "flagged": True, "verdict": "Flagged", "summary": "1 flagged."}
         patches = {"DB": str(Path(self.enterContext(tempfile.TemporaryDirectory())) / "runs.sqlite"),
-                   "WORKER_URL": "", "verify": lambda run, emit: flagged}
+                   "WORKER_URL": "", "verify": lambda run, emit: flagged_result}
         for name, value in patches.items():
             self.enterContext(mock.patch.object(app, name, value))
         self.enterContext(mock.patch.object(app.github, "commit_email", lambda repo, sha, token: None))

@@ -112,8 +112,8 @@ def init():
 def fetch(url, data=None, headers=None, timeout=12, max_bytes=128 * 1024, unredirected_headers=None):
     payload = json.dumps(data).encode() if data is not None else None
     req = Request(url, data=payload, headers={"Content-Type": "application/json", **(headers or {})})
-    for name, value in (unredirected_headers or {}).items():
-        req.add_unredirected_header(name, value)  # sent to this URL only, never on to a redirect's target
+    for header_name, header_value in (unredirected_headers or {}).items():
+        req.add_unredirected_header(header_name, header_value)  # sent to this URL only, never on to a redirect's target
     with urlopen(req, timeout=timeout) as response:
         body = response.read(max_bytes + 1)
     if len(body) > max_bytes:

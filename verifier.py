@@ -149,7 +149,7 @@ def source_result(outcome, revision):
         # Keep only the documented fields of each site, each of its documented type.
         unproven = [{field: site[field] for field in UNPROVEN_FIELDS} for site in outcome["unproven"]]
         counts_valid = all(type(count) is int and count >= 0 for count in (proved, unproven_count, unknown))
-        sites_valid = all(type(site[field]) is kind for site in unproven for field, kind in UNPROVEN_FIELDS.items())
+        sites_valid = all(type(site[field]) is field_type for site in unproven for field, field_type in UNPROVEN_FIELDS.items())
         if not counts_valid or not sites_valid or len(unproven) != unproven_count:  # each unproven site is listed once
             raise ValueError("malformed counts or sites")
     except (KeyError, TypeError, ValueError):
