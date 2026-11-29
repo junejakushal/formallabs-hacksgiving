@@ -43,8 +43,8 @@
   const sessionsWithoutRow = $derived(findings.filter((finding) => finding.verdict !== 'confirmed'
     && !investigated.some((group) => attemptsAt(group).includes(finding))));
   const funnel = $derived(details ? [
-    [unprovenCount, 'unproven'], [groups.length, 'groups'], [investigated.length, 'investigated'],
-    [findings.length, 'PoC sessions'], [confirmed.length, 'sanitizer-confirmed', confirmed.length ? 'bug' : ''],
+    [unprovenCount, 'unproven'], [groups.length, groups.length === 1 ? 'group' : 'groups'], [investigated.length, 'investigated'],
+    [findings.length, findings.length === 1 ? 'PoC session' : 'PoC sessions'], [confirmed.length, 'sanitizer-confirmed', confirmed.length ? 'bug' : ''],
     [patchesPassed, patchesPassed === 1 ? 'patch passed' : 'patches passed', patchesPassed ? 'passed' : '']
   ].filter(([number]) => number != null) : []);
   const likelyBugCount = $derived(investigated.filter((group) => group.entry.cause === 'likely bug').length);
@@ -152,7 +152,7 @@
   {:else}
     <p class="attempt-line">PoC session at line {attempt.line}: {attempt.verdict}{#if attempt.submits != null}, {count(attempt.submits, 'input', 'inputs')} tried{/if}</p>
     {#if attempt.claim && (!group || investigated.find((candidateGroup) => attemptsAt(candidateGroup).includes(attempt)) === group)}
-      <div class="model-panel"><p class="panel-label">{@render modelMark()}The model's argument that no input reaches line {attempt.line}</p>{@render markdown(attempt.claim, 5)}</div>
+      <div class="model-panel"><p class="panel-label">{@render modelMark()}The model's argument that no input reaches line {attempt.line}, not checked</p>{@render markdown(attempt.claim, 5)}</div>
     {:else if attempt.claim}<p class="quiet">The model's argument for this session is under the first row at line {attempt.line}.</p>{/if}
   {/if}
 {/snippet}
@@ -174,11 +174,11 @@
     {/if}
     {#if funnel.length}
       <div class="decisive">
-        {#if unprovenCount != null}<p><strong>{unprovenCount}</strong> failed proofs</p>{/if}
+        {#if unprovenCount != null}<p><strong>{unprovenCount}</strong> failed {unprovenCount === 1 ? 'proof' : 'proofs'}</p>{/if}
         <p class:bug={confirmed.length}><strong>{confirmed.length}</strong> confirmed by a sanitizer</p>
         <ol class="funnel" aria-label="From failed proofs to confirmed bugs">
           {#each funnel as [number, label, tone] (label)}
-            <li class={tone}><b>{number}</b> {#if label === 'groups'}<abbr title="A group is the unproven obligations of one kind in one function">groups</abbr>{:else}{label}{/if}</li>
+            <li class={tone}><b>{number}</b> {#if label.startsWith('group')}<abbr title="A group is the unproven obligations of one kind in one function">{label}</abbr>{:else}{label}{/if}</li>
           {/each}
           {#if likelyBugCount}<li class="claimed">{@render modelMark()}{likelyBugCount} likely {likelyBugCount === 1 ? 'bug' : 'bugs'}, the model's claim</li>{/if}
         </ol>
@@ -449,6 +449,7 @@
     .row-summary .location { flex: 1 1 calc(100% - 30px); }
     .row-summary::after { order: -1; margin-left: auto; }
     .row-summary .location { order: -2; }
+    .verdict .model { min-width: 0; white-space: normal; border-radius: 12px; }
   }
   @media (max-width: 640px) { .caption { flex-basis: 100%; margin-left: 0; } .report-head { padding: 16px; } .outcome { font-size: 24px; } .decisive strong { font-size: 28px; }
     .card { padding: 14px; } .card .location { font-size: 15px; } .host { font-size: 13.5px; } }
