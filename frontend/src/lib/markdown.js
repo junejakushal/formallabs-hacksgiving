@@ -1,19 +1,30 @@
-// A small reader for the run page that splits the agent's markdown and diffs into plain-text pieces. The page renders
-// each piece as text, so nothing written by the agent or its model ever becomes HTML.
-// Markdown: headings, lists (with each item's depth), fenced code and paragraphs; inline `code` and **bold** are parts.
+// A small reader for the run page that splits the agent's markdown, diffs and PoC bytes into plain-text pieces. The
+// page renders each piece as text, so nothing written by the agent or its model ever becomes HTML.
+// Markdown: headings, lists (with each item's depth), fenced code, tables and paragraphs; inline `code` and **bold**
+// (which may hold code) are parts.
+// NOTE. A code block closes only on a fence at least as long as the one that opened it, so a block fenced with four
+// backticks keeps the three-backtick fences inside it.
 
 export function markdownBlocks(text) {
   const blocks = [];
-  let fence = null; // the lines of an open code block
+  let fence = null; // the open code block: its opening fence and its lines
   let previousBlank = true;
   for (const line of text.split('\n')) {
     const lastBlock = blocks.at(-1);
-    if (line.trimStart().startsWith('```')) { // a fence opens or closes a code block
-      if (fence) blocks.push({ kind: 'code', text: fence.join('\n') });
-      fence = fence ? null : [];
-    } else if (fence) fence.push(line);
+    const fenceMark = line.trimStart().match(/^`{3,}/)?.[0];
+    if (fence) {
+      // only a fence alone on its line, as long as the opening one or longer, closes the block
+      if (fenceMark?.length >= fence.mark.length && !line.trim().slice(fenceMark.length)) {
+        blocks.push({ kind: 'code', text: fence.lines.join('\n') });
+        fence = null;
+      } else fence.lines.push(line);
+    } else if (fenceMark) fence = { mark: fenceMark, lines: [] };
     else if (/^#{1,6} /.test(line)) {
       blocks.push({ kind: 'heading', level: line.indexOf(' '), parts: inlineParts(line.slice(line.indexOf(' ') + 1)) });
+    } else if (line.trimStart().startsWith('|')) { // a table row; the first row is the header
+      const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+      if (lastBlock?.kind !== 'table') blocks.push({ kind: 'table', head: cells.map(inlineParts), rows: [] });
+      else if (!cells.every((cell) => /^:?-+:?$/.test(cell))) lastBlock.rows.push(cells.map(inlineParts)); // not the rule under the header
     } else if (/^\s*([-*]|\d+\.) /.test(line)) {
       const item = { depth: Math.floor(line.search(/\S/) / 2), parts: inlineParts(line.replace(/^\s*([-*]|\d+\.) /, '')) };
       if (lastBlock?.kind === 'list') lastBlock.items.push(item);
@@ -25,20 +36,56 @@ export function markdownBlocks(text) {
     } else if (line.trim()) blocks.push({ kind: 'paragraph', parts: inlineParts(line) });
     previousBlank = !line.trim();
   }
-  if (fence) blocks.push({ kind: 'code', text: fence.join('\n') }); // an unclosed fence runs to the end
+  if (fence) blocks.push({ kind: 'code', text: fence.lines.join('\n') }); // an unclosed fence runs to the end
   return blocks;
 }
 
 function inlineParts(text) {
-  // With one capture group, split puts the matched spans at the odd indices.
-  return text.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, index) =>
+  // With one capture group, split puts the matched spans at the odd indices; bold text is split again for its code.
+  return text.split(/(`[^`]+`|\*\*.+?\*\*)/).map((part, index) =>
     index % 2 === 0 ? { style: 'text', text: part }
-      : part.startsWith('`') ? { style: 'code', text: part.slice(1, -1) } : { style: 'strong', text: part.slice(2, -2) });
+      : part.startsWith('`') ? { style: 'code', text: part.slice(1, -1) } : { style: 'strong', parts: inlineParts(part.slice(2, -2)) });
 }
 
-// Each line of a unified diff with its role, for colouring; a file header is shown without its timestamp.
+// Each line of a unified diff with its role, for colouring; a file header is shown without its timestamp. A removed
+// line and the added line in the same place of the same change also carry `parts`: the text before, in and after the
+// tokens that differ, so the page can mark the change itself.
 export function diffLines(patch) {
-  return patch.replace(/\n$/, '').split('\n').map((line) =>
+  const lines = patch.replace(/\n$/, '').split('\n').map((line) =>
     /^(---|\+\+\+) /.test(line) ? { role: 'file', text: line.split('\t')[0] }
       : { role: { '+': 'added', '-': 'removed', '@': 'hunk' }[line[0]] ?? 'context', text: line });
+  lines.forEach((line, start) => {
+    if (line.role !== 'removed' || lines[start - 1]?.role === 'removed') return; // only the first line of a run of removals
+    let addedStart = start;
+    while (lines[addedStart]?.role === 'removed') addedStart++;
+    // pair the run's removed lines in order with the added lines right after it
+    for (let pair = 0; lines[start + pair].role === 'removed' && lines[addedStart + pair]?.role === 'added'; pair++) {
+      markChange(lines[start + pair], lines[addedStart + pair]);
+    }
+  });
+  return lines;
+}
+
+function markChange(removed, added) {
+  // words, runs of spaces and runs of punctuation, so that `>` and `>=` differ as whole tokens
+  const [before, after] = [removed, added].map((line) => line.text.slice(1).match(/\w+|\s+|[^\w\s]+/g) ?? []);
+  const shorter = Math.min(before.length, after.length);
+  let sharedAtStart = 0; // tokens the two lines share at the start
+  while (sharedAtStart < shorter && before[sharedAtStart] === after[sharedAtStart]) sharedAtStart++;
+  let sharedAtEnd = 0; // and at the end, not overlapping the start
+  while (sharedAtEnd < shorter - sharedAtStart && before.at(-1 - sharedAtEnd) === after.at(-1 - sharedAtEnd)) sharedAtEnd++;
+  for (const [line, tokens] of [[removed, before], [added, after]]) {
+    line.parts = [line.text[0] + tokens.slice(0, sharedAtStart).join(''), tokens.slice(sharedAtStart, tokens.length - sharedAtEnd).join(''),
+      tokens.slice(tokens.length - sharedAtEnd).join('')];
+  }
+}
+
+// The PoC's bytes as hexdump rows of `width` bytes, each beside its printable ASCII ('.' for any other byte).
+export function hexRows(hex, width) {
+  const bytes = hex.match(/../g) ?? [];
+  return Array.from({ length: Math.ceil(bytes.length / width) }, (_, row) => {
+    const rowBytes = bytes.slice(row * width, (row + 1) * width);
+    const ascii = rowBytes.map((byte) => parseInt(byte, 16)).map((code) => (code >= 0x20 && code < 0x7f ? String.fromCharCode(code) : '.'));
+    return { hex: rowBytes.join(' ').padEnd(width * 3 - 1), ascii: ascii.join('') };
+  });
 }
