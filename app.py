@@ -48,7 +48,6 @@ REPO = os.getenv("FORMALLABS_REPO", "demo/formallabs-hacksgiving").lower()
 DB = os.getenv("FORMALLABS_DB", "runs.sqlite")
 BASE = os.getenv("FORMALLABS_URL", "http://localhost:8080").rstrip("/")
 ADMIN = os.getenv("FORMALLABS_ADMIN_PASSWORD", "")
-GATEWAY = os.getenv("GITHUB_CONNECTOR_URL", "https://api.sprites.dev/v1/gateway/github").rstrip("/")
 LEGACY_REPO_ID = int(os.getenv("FORMALLABS_LEGACY_REPO_ID", "0"))
 WORKER_ONLY = os.getenv("FORMALLABS_WORKER_ONLY") == "1"
 WORKER_URL = os.getenv("FORMALLABS_WORKER_URL", "").rstrip("/")
@@ -572,8 +571,9 @@ jobs:
 <li><strong>Commit and push.</strong> Open the FormalLabs job summary in GitHub Actions and follow its dashboard link.</li>
 </ol>
 <pre><code>{escape(snippet)}</code></pre>
-<p>Submit a VIR JSON artifact at <code>.formallabs/vir.json</code> (up to 256 KiB). <strong>Proved</strong> covers only the obligations analyzed from that artifact. <strong>Flagged</strong> means a check failed, and <strong>Inconclusive</strong> means the solver could not establish a result.</p>
-<p>Commits without VIR show <strong>Skipped</strong>. Results are advisory by default. Set <code>fail_on_flagged: true</code> under the reusable job’s <code>with</code> to fail on a flagged result.</p>"""
+<p>Add a build recipe at <code>.formallabs/build.json</code> to have Forma prove the listed C sources at the pushed commit. Each obligation it cannot prove is listed by file and line as <strong>Unproven</strong>, which is not a confirmed bug.</p>
+<p>A commit with only a VIR JSON artifact at <code>.formallabs/vir.json</code> (up to 256 KiB) is checked from that artifact. <strong>Proved</strong> covers only the obligations analyzed from that artifact. <strong>Flagged</strong> means a check failed, and <strong>Inconclusive</strong> means the solver could not establish a result.</p>
+<p>Commits with neither file show <strong>Skipped</strong>. Results are advisory by default. Set <code>fail_on_flagged: true</code> under the reusable job’s <code>with</code> to fail on an unproven or flagged result.</p>"""
 
     def github_get(self, match):
         import time

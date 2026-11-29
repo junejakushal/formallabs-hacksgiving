@@ -1,20 +1,24 @@
 # FormalLabs
 
-FormalLabs verifies a submitted VIR artifact at the exact GitHub push SHA. The Fly Machine serves run history, and the Sprite runs Forma SMT.
+FormalLabs verifies a GitHub push at its exact SHA: the C sources named by its build recipe, or a submitted VIR artifact. The Fly Machine serves run history, and the Sprite runs Forma SMT.
 
 ## Enable self-serve GitHub onboarding
 
 1. In GitHub Developer Settings, register a GitHub App named FormalLabs. Use the dashboard as the homepage and set the callback URL to `https://formallabs-juneja.fly.dev/github/callback`. Enable expiring user tokens. Disable webhooks, grant repository Contents read-only access (Metadata read-only is automatic), and allow installation by any account. Generate a client secret and private key.
 2. On the Fly Machine, set `GITHUB_APP_CLIENT_ID`, `GITHUB_APP_CLIENT_SECRET`, `GITHUB_APP_SLUG`, and `GITHUB_APP_PRIVATE_KEY` using Fly Secrets. Also set `FORMALLABS_SESSION_KEY` to a Fernet key generated with `Fernet.generate_key()` and `FORMALLABS_WORKFLOW_SHA` to the full commit SHA containing the published `.github/workflows/verify.yml`. Set `FORMALLABS_LEGACY_REPO_ID=1475403690` to migrate the existing demo history. Back up the volume before enabling the migration. Install the app on the legacy demo repository before turning onboarding on.
 3. Sign in, connect selected repositories and copy the pinned snippet from the dashboard. New repositories require no CI key. Keep the legacy demo key until an OIDC push passes, then replace its old caller workflow and revoke the key.
-4. Pilot with a second GitHub account and both a public and a private repository. Verify direct run URLs are inaccessible to accounts without repository access. A missing scheduling fixture produces a skipped run. Customer repositories do not send email.
+4. Pilot with a second GitHub account and both a public and a private repository. Verify direct run URLs are inaccessible to accounts without repository access. A commit with neither `.formallabs/build.json` nor `.formallabs/vir.json` produces a skipped run.
 
-The GitHub App credentials and encrypted browser sessions live on the Fly Machine. The Sprite receives a fresh token for the individual repository when it executes a run. Keep the previously configured GitHub connector for legacy demo traffic during cutover.
+The GitHub App credentials and encrypted browser sessions live on the Fly Machine. The Sprite receives a fresh token for the individual repository when it executes a run.
+
+## Source verification
+
+A commit with a build recipe at `.formallabs/build.json` is verified from its source. The Sprite downloads the commit's tarball at the pushed SHA with the repository's token (at most 64 MiB, 30,000 entries and 1 GiB unpacked; links are refused) and runs forma's private engine, `$FORMALLABS_FORMA_ROOT/bin/formallabs-verify`, with a 25-second deadline. The engine validates the recipe. Each obligation it cannot prove is listed by file and line as unproven, which is not a confirmed bug. A commit with only a VIR artifact takes the pilot flow below; a commit with neither file is skipped.
 
 ## Forma proof pilot
 
-The Sprite can read a checked-in VIR JSON artifact at `.formallabs/vir.json` from the exact pushed commit. The artifact limit is 256 KiB and the solver deadline is 25 seconds. Forma checks the obligations represented by the supplied artifact. Review the artifact's provenance before relying on a proof. Commits without a VIR artifact are skipped.
+The Sprite can read a checked-in VIR JSON artifact at `.formallabs/vir.json` from the exact pushed commit. The artifact limit is 256 KiB and the solver deadline is 25 seconds. Forma checks the obligations represented by the supplied artifact. Review the artifact's provenance before relying on a proof.
 
 Mount the private, revision-pinned proof runtime on the Sprite and set `FORMALLABS_FORMA_ROOT` and `FORMALLABS_FORMA_REVISION`. Set `FORMALLABS_FORMA_REPO_ID` to a single repository for the pilot. Remove the root setting to disable the Forma phase. The public checkout does not contain the engine. Set `FORMALLABS_PREVIOUS_WORKFLOW_SHA` on the Fly Machine during a reusable workflow pin transition.
 
-Set `fail_on_flagged: true` under the reusable workflow job’s `with` to make a flagged Forma result fail CI. Set `FORMALLABS_ALERT_REPO_ID` on the Machine to route flagged runs for the designated repository to the configured Resend recipient.
+Set `fail_on_flagged: true` under the reusable workflow job’s `with` to make an unproven or flagged Forma result fail CI. Unproven and flagged runs send a link-only email through Resend to the commit author's GitHub email, else the repository's signed-in contact, else `RESEND_TO`.

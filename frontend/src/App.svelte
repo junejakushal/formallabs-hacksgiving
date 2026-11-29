@@ -212,7 +212,7 @@
         </h1>
 
         <p class="hero-subtitle">
-          The formal verification engine for modern GitHub engineering teams. Evaluate finite-domain invariants and SMT obligations on isolated Fly Sprites—with instant Resend alerts when regressions surface.
+          Forma checks the memory-safety and undefined-behaviour obligations of a C project's sources at each pushed commit, on isolated Fly Sprites, and lists each one it cannot prove by file and line.
         </p>
 
         <div class="hero-ctas">
@@ -473,7 +473,7 @@
             {#if runs.length === 0}
               <div class="empty-state">
                 <h4>No verification runs recorded yet</h4>
-                <p>Connect a repository and push a commit with a VIR artifact to start a verification run.</p>
+                <p>Connect a repository and push a commit with a build recipe (.formallabs/build.json) or a VIR artifact to start a verification run.</p>
               </div>
             {:else}
               <div class="table-wrap">

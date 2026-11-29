@@ -96,9 +96,9 @@
     <span class="pulse-dot" style="color: #10b981;"></span>
     <span class="font-mono-code">
       {#if hoveredCell >= 0}
-        OBLIGATION {cells[hoveredCell].label} → {cells[hoveredCell].code} · VERIFIED
+        OBLIGATION {cells[hoveredCell].label} → {cells[hoveredCell].code}
       {:else}
-        FORMA SMT · 9/9 INVARIANT PAIRS VERIFIED
+        FORMA SMT · PROOF PILOT
       {/if}
     </span>
   </div>

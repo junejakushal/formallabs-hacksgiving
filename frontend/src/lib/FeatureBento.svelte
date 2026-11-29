@@ -263,17 +263,12 @@ jobs:
     {
       acronym: 'SHA',
       title: 'Exact-commit provenance',
-      desc: 'Fetches fixtures at the exact 40-character Git SHA via the GitHub App installation token or connector gateway.'
+      desc: 'Fetches fixtures at the exact 40-character Git SHA via the GitHub App installation token.'
     },
     {
       acronym: 'RESEND',
       title: 'Idempotent Resend alerts',
       desc: 'Flagged regressions automatically dispatch transactional notifications with per-run idempotency keys.'
-    },
-    {
-      acronym: 'CLAUDE',
-      title: 'One-sentence AI synthesis',
-      desc: 'Optional Claude Haiku 4.5 integration distills counterexample matrices into crisp human-readable summaries.'
     },
     {
       acronym: 'SQLITE',
@@ -319,10 +314,6 @@ jobs:
       <div class="logo-cell">
         <span class="logo-mark">✦</span>
         <span>Resend Delivery</span>
-      </div>
-      <div class="logo-cell">
-        <span class="logo-mark">◎</span>
-        <span>Claude Haiku 4.5</span>
       </div>
     </div>
   </div>
@@ -465,7 +456,7 @@ jobs:
                 <span class="status-badge status-running">Sprite Dispatched</span>
                 <span class="tl-meta font-mono-code">POST /internal/verify</span>
               </div>
-              <p class="tl-desc">Fetched exact commit snapshot via GitHub connector gateway</p>
+              <p class="tl-desc">Fetched the exact commit with the repository's GitHub App token</p>
             </div>
           </div>
 
