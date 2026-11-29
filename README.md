@@ -13,7 +13,7 @@ The GitHub App credentials and encrypted browser sessions live on the Fly Machin
 
 ## Source verification
 
-A commit with a build recipe at `.formallabs/build.json` is verified from its source. The Sprite downloads the commit's tarball at the pushed SHA with the repository's token (at most 64 MiB, 30,000 entries and 1 GiB unpacked; links are refused) and runs forma's private engine, `$FORMALLABS_FORMA_ROOT/bin/formallabs-verify`, with a 25-second deadline. The engine validates the recipe. Each obligation it cannot prove is listed by file and line as unproven, which is not a confirmed bug. A commit with only a VIR artifact takes the pilot flow below; a commit with neither file is skipped.
+A commit with a build recipe at `.formallabs/build.json` is verified from its source. The Sprite downloads the commit's tarball at the pushed SHA with the repository's token (at most 64 MiB, 30,000 entries and 1 GiB unpacked; links are refused) and runs forma's private engine, `$FORMALLABS_FORMA_ROOT/bin/formallabs-verify`, with a 25-second deadline. The engine validates the recipe. Every obligation it cannot prove is counted as unproven, which is not a confirmed bug; the run page lists the first 100 by file and line, and the Actions summary the first 20. A commit with only a VIR artifact takes the pilot flow below; a commit with neither file is skipped.
 
 ## Forma proof pilot
 
@@ -21,4 +21,4 @@ The Sprite can read a checked-in VIR JSON artifact at `.formallabs/vir.json` fro
 
 Mount the private, revision-pinned proof runtime on the Sprite and set `FORMALLABS_FORMA_ROOT` and `FORMALLABS_FORMA_REVISION`. Set `FORMALLABS_FORMA_REPO_ID` to a single repository for the pilot. Remove the root setting to disable the Forma phase. The public checkout does not contain the engine. Set `FORMALLABS_PREVIOUS_WORKFLOW_SHA` on the Fly Machine during a reusable workflow pin transition.
 
-Set `fail_on_flagged: true` under the reusable workflow job’s `with` to make an unproven or flagged Forma result fail CI. Unproven and flagged runs send a link-only email through Resend to the commit author's GitHub email, else the repository's signed-in contact, else `RESEND_TO`.
+Set `fail_on_flagged: true` under the reusable workflow job’s `with` to make an unproven or flagged Forma result fail CI. With `RESEND_API_KEY` set, unproven and flagged runs send a link-only email through Resend: to the commit's author or committer email, else that GitHub user's public email, else the repository's signed-in contact, else `RESEND_TO`. Setting `FORMALLABS_ALERT_REPO_ID` stops alerts for runs submitted with a CI key.
