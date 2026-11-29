@@ -212,7 +212,7 @@
         </h1>
 
         <p class="hero-subtitle">
-          Forma checks the memory-safety and undefined-behaviour obligations of a C project's sources at each pushed commit with a build recipe, on isolated Fly Sprites, and lists up to 100 of the ones it cannot prove by file and line.
+          Forma checks memory-safety and undefined-behaviour obligations of a C project's sources at each pushed commit with a build recipe, on isolated Fly Sprites, and lists up to 100 of the ones it cannot prove by file and line.
         </p>
 
         <div class="hero-ctas">
@@ -580,7 +580,7 @@ jobs:
     <div class="quote-container">
       <div class="quote-mark">“</div>
       <blockquote class="editorial-quote font-serif-display text-gradient-metallic">
-        FormalLabs pairs the speed of ephemeral Fly Sprites with deterministic SMT proof obligations and instant Resend alerts. Every commit carries an auditable mathematical record.
+        FormalLabs dispatches each pushed commit to an isolated Fly Sprite, and keeps every run's result with its timeline of worker events.
       </blockquote>
       <div class="quote-author">
         <div class="author-avatar">FL</div>
@@ -639,11 +639,11 @@ jobs:
             <span class="brand-text">FormalLabs</span>
           </div>
           <p class="footer-addr">
-            Sprite-hosted CI verification agent checking explicit invariants & Forma SMT obligations.
+            Sprite-hosted CI verification of Forma SMT proof obligations.
           </p>
           <div class="operational-pill font-mono-code">
             <span class="pulse-dot" style="color: #10b981;"></span>
-            <span>All verification systems operational</span>
+            <span>Forma SMT · proof pilot</span>
           </div>
         </div>
 
