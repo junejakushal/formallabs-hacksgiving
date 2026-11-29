@@ -144,15 +144,16 @@
   {:else}<span class="tag">{withLine ? `${attempt.line}: ` : ''}{attempt.verdict}</span>{/if}
   {#if attempt.submits != null}<span class="quiet">{count(attempt.submits, 'input', 'inputs')}</span>{/if}
 {/snippet}
-<!-- One PoC session in an opened row: a confirmed one links to its card; another shows the model's argument -->
-{#snippet attemptDetail(attempt)}
+<!-- One PoC session in an opened row (group) or in the list below the rows (no group): a confirmed one links to its card;
+     another shows the model's argument once, in the first row at its line, which another row at that line points to -->
+{#snippet attemptDetail(attempt, group)}
   {#if attempt.verdict === 'confirmed'}
     <a class="host bug" href="#confirmed-{confirmed.indexOf(attempt)}">{@render hostMark()}PoC at line {attempt.line}: sanitizer-confirmed, see its card above ↑</a>
   {:else}
     <p class="attempt-line">PoC session at line {attempt.line}: {attempt.verdict}{#if attempt.submits != null}, {count(attempt.submits, 'input', 'inputs')} tried{/if}</p>
-    {#if attempt.claim}
+    {#if attempt.claim && (!group || investigated.find((row) => attemptsAt(row).includes(attempt)) === group)}
       <div class="model-panel"><p class="panel-label">{@render modelMark()}The model's argument that no input reaches line {attempt.line}</p>{@render markdown(attempt.claim, 5)}</div>
-    {/if}
+    {:else if attempt.claim}<p class="quiet">The model's argument for this session is under the first row at line {attempt.line}.</p>{/if}
   {/if}
 {/snippet}
 
@@ -267,7 +268,7 @@
                   <dt>Cited lines</dt><dd class="font-mono-code">{group.entry.lines?.join(', ')}</dd>
                 </dl>
               </div>
-              {#each attempts as attempt, attemptIndex (attemptIndex)}{@render attemptDetail(attempt)}{/each}
+              {#each attempts as attempt, attemptIndex (attemptIndex)}{@render attemptDetail(attempt, group)}{/each}
             </div>
           </details>
         {/each}
@@ -279,7 +280,7 @@
       <ul class="plain-list">
         {#each sessionsWithoutRow as finding, index (index)}
           <li>{@render location(finding.file, finding.line)} <span class="meta">in <code>{finding.function}</code> · {finding.kind}</span> {@render attemptChip(finding, false)}
-            {#if finding.claim}<details><summary>The model's argument, not checked</summary>{@render attemptDetail(finding)}</details>{/if}</li>
+            {#if finding.claim}<details><summary>The model's argument, not checked</summary>{@render attemptDetail(finding, null)}</details>{/if}</li>
         {/each}
       </ul>
     {/if}
@@ -395,7 +396,7 @@
   .checks .not-run::before { content: '–'; color: #a1a1aa; }
   /* Every investigated group is one row of fixed columns; opening it shows the model's analysis and the PoC sessions */
   .rows { border: 1px solid var(--border-hairline); border-radius: 14px; overflow: hidden; }
-  .row-columns, .row-summary { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.85fr) minmax(0, 0.85fr) 19.5rem minmax(0, 1.45fr) 1rem;
+  .row-columns, .row-summary { display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr) minmax(0, 0.9fr) 19.5rem minmax(0, 1.25fr) 1rem;
     align-items: center; gap: 12px; padding: 10px 16px; }
   .row-columns { font-size: 13px; font-weight: 500; color: #a1a1aa; background: rgba(255, 255, 255, 0.03); }
   .row { border-top: 1px solid rgba(255, 255, 255, 0.07); }
