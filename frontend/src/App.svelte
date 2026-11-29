@@ -566,7 +566,7 @@
           </div>
 
         {:else if !sessionChecked}
-          <!-- Placeholder lines where the run's title, outcome and report will appear -->
+          <!-- Loading lines, on every page, until the first state reply -->
           <div class="console-body" aria-busy="true">
             <p class="muted">Loading…</p>
             <div class="loading-line"></div><div class="loading-line"></div><div class="loading-line"></div>
@@ -1333,7 +1333,7 @@ jobs:
     color: var(--text-secondary);
   }
   .compact-table td:last-child {
-    min-width: 14em; /* the event or the detail keeps room to read; a narrow pane scrolls instead */
+    min-width: 14em; /* the timeline's event and the evidence table's function keep room to read; a narrow pane scrolls instead */
   }
   .detail-pane {
     overflow-x: auto; /* a wide table scrolls inside its pane on a narrow screen */

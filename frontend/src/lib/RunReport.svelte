@@ -7,8 +7,8 @@
 <script>
   // The run page's investigation report: an outcome banner, then the agent's structured copy laid out as cards,
   // confirmed bugs first, or, for a report without one, its markdown as formatted text.
-  // NOTE. Every string here is written by the agent or its model, and is rendered only as text, never as HTML.
-  // NOTE. The dashboard checks each key's type but not that it is present, so a missing key is shown as absent.
+  // NOTE. Every report string here is written by the agent, its model or the worker, and is rendered only as text, never as HTML.
+  // NOTE. The dashboard requires findings and investigation and checks each key's type; another key may be missing, shown as absent.
   // NOTE. Two marks keep trust levels apart, whatever the colour: a solid badge with a shield is a fact the host
   //       checked (a sanitizer report, the patch checks); a dashed outline with a spark is the model's unchecked claim
   //       (a cause, a confidence, an argument, the patch's text). Colour says the outcome: red a bug, green passed.
