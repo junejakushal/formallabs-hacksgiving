@@ -22,6 +22,12 @@
   let selectedRun = $state(null);
   let selectedRunEvents = $state([]);
   let loading = $state(false);
+  // What the report pane says before a report's text exists, by report status.
+  const reportPlaceholder = {
+    investigating: 'Waiting for the investigation report.',
+    skipped: "The investigation was skipped: the worker's queue was full.",
+    'timed out': 'No report arrived within 45 minutes.'
+  };
 
   async function fetchDashboardState(quiet = false) {
     if (!quiet) loading = true;
@@ -137,7 +143,7 @@
 
     const interval = setInterval(() => {
       if (authState.githubSignedIn) {
-        const hasActive = runs.some(r => r.status === 'queued' || r.status === 'running');
+        const hasActive = runs.some(r => r.status === 'queued' || r.status === 'running' || r.report_status === 'investigating');
         if (hasActive) {
           fetchDashboardState(true);
           if (activeSection === 'run-detail' && selectedRun) {
@@ -449,6 +455,14 @@
                 {/if}
               </div>
             </div>
+
+            {#if selectedRun.report_status}
+              <!-- The report as plain text: no markdown is rendered -->
+              <div class="detail-pane report-pane">
+                <div class="pane-head font-mono-code">INVESTIGATION REPORT · {selectedRun.report_status.toUpperCase()}</div>
+                <pre class="evidence-pre report-text font-mono-code">{selectedRun.report || reportPlaceholder[selectedRun.report_status] || ''}</pre>
+              </div>
+            {/if}
           </div>
 
         {:else if authState.githubSignedIn && controlTab === 'runs'}
@@ -1189,6 +1203,12 @@ jobs:
     border-radius: 16px;
     padding: 18px;
     background: rgba(255, 255, 255, 0.01);
+  }
+  .report-pane {
+    margin-top: 20px;
+  }
+  .report-text {
+    white-space: pre-wrap;
   }
   .pane-head {
     font-size: 11px;
