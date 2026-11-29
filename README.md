@@ -15,6 +15,8 @@ The GitHub App credentials and encrypted browser sessions live on the Fly Machin
 
 A commit with a build recipe at `.formallabs/build.json` is verified from its source. The Sprite downloads the commit's tarball at the pushed SHA with the repository's token (at most 64 MiB, 30,000 entries and 1 GiB unpacked; links are refused) and runs forma's private engine, `$FORMALLABS_FORMA_ROOT/bin/formallabs-verify`, with a 25-second deadline. The engine validates the recipe. Every obligation it cannot prove is counted as unproven, which is not a confirmed bug; the run page lists the first 100 by file and line, and the Actions summary the first 20. A commit with only a VIR artifact takes the pilot flow below; a commit with neither file is skipped.
 
+When such a run has unproven obligations, the Sprite queues an investigation of them by forma's private agent, `$FORMALLABS_FORMA_ROOT/bin/formallabs-investigate`, holds itself awake through the Sprites Tasks API while it runs, and posts the report to the dashboard at `FORMALLABS_URL` with the worker key. The run page shows the report as plain text; a report not back within 45 minutes is marked timed out. Without that command the report is the engine's unproven list, labelled as such.
+
 ## Forma proof pilot
 
 The Sprite can read a checked-in VIR JSON artifact at `.formallabs/vir.json` from the exact pushed commit. The artifact limit is 256 KiB and the solver deadline is 25 seconds. Forma checks the obligations represented by the supplied artifact. Review the artifact's provenance before relying on a proof.
