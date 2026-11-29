@@ -6,8 +6,9 @@
 - `run_private` runs a private command with `--deadline`, kills its process group at
   `deadline + COMMAND_GRACE_SECONDS`, and returns the one JSON object it wrote.
 - `source_result` maps the engine's output to a run result: the counts and the unproven sites.
+- `unproven_sites` keeps each site's documented fields, for the run and for the agent's job.
 
-Used by app.py's `verify` and `verify_source` (`grep -n verifier app.py`).
+Used by app.py's `verify`, `verify_source` and `investigate` (`grep -n verifier app.py`).
 NOTE. `filter="data"` needs Python 3.12 or later; the Dockerfile has 3.13.
 NOTE. Output outside the engine's schema 1 is an engine error, never a partial result.
 """
@@ -135,6 +136,10 @@ def run_private(command, arguments, deadline, environment, scratch):
     return outcome
 
 
+def unproven_sites(outcome):
+    return [{field: site[field] for field in UNPROVEN_FIELDS} for site in outcome["unproven"]]
+
+
 def source_result(outcome, revision):
     try:
         status, message = outcome["status"], outcome["message"]
@@ -146,8 +151,7 @@ def source_result(outcome, revision):
         if status not in ("ok", "deadline"):
             raise ValueError(f"status {status}")
         proved, unproven_count, unknown = (outcome["counts"][name] for name in ("proved", "unproven", "unknown"))
-        # Keep only the documented fields of each site, each of its documented type.
-        unproven = [{field: site[field] for field in UNPROVEN_FIELDS} for site in outcome["unproven"]]
+        unproven = unproven_sites(outcome)  # each of its documented type, checked below
         counts_valid = all(type(count) is int and count >= 0 for count in (proved, unproven_count, unknown))
         sites_valid = all(type(site[field]) is field_type for site in unproven for field, field_type in UNPROVEN_FIELDS.items())
         if not counts_valid or not sites_valid or len(unproven) != unproven_count:  # each unproven site is listed once

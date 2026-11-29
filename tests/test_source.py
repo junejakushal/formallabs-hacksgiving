@@ -1,11 +1,12 @@
-"""Tests for the worker's source flow: extraction, the flow choice, the engine call and the alert.
+"""Tests for the worker's source flow: extraction, the flow choice, the engine and agent calls and the alert.
 
 - Extraction uses real GitHub tarballs from codeload: madler/zlib at a28e8d5 (no links) and
   libexpat/libexpat at 3050ac8 (`README.md` is a symlink); the caps are lowered as parameters.
 - The flow choice, the pilot gate, every engine status, the engine's environment and the alert
-  use a fake `formallabs-verify` and replaced GitHub calls.
+  use a fake `formallabs-verify` and replaced GitHub calls. The investigation queued after an
+  unproven verdict uses the same script as a fake `formallabs-investigate`, or none at all.
 
-NOTE. The fake engine and the replaced calls are provisional stand-ins. Each run downloads three
+NOTE. The fake commands and the replaced calls are provisional stand-ins. Each run downloads three
       archives from codeload, one of them cut at 1 MiB.
 """
 import io
@@ -30,8 +31,9 @@ from pathlib import Path
 here = Path(sys.argv[0]).parent
 behaviour = json.loads((here / "behaviour.json").read_text())
 child = subprocess.Popen(["sleep", "60"], stdout=subprocess.DEVNULL)  # a compiler left running
+job = json.loads(Path(sys.argv[2]).read_text()) if sys.argv[1] == "--job" else None  # the agent's job file
 (here / "call.json").write_text(json.dumps({"argv": sys.argv[1:], "environment": dict(os.environ),
-                                            "cwd": os.getcwd(), "child": child.pid}))
+                                            "cwd": os.getcwd(), "child": child.pid, "job": job}))
 time.sleep(behaviour.get("sleep", 0))
 sys.stdout.write(behaviour["stdout"])
 sys.exit(behaviour.get("exit", 0))
@@ -98,9 +100,9 @@ class SourceFlow(unittest.TestCase):
     def fake_vir_verifier(self, root, revision):
         return mock.Mock(verify=lambda run, files, emit: {"vir": files[app.VIR]})
 
-    def verify(self, **behaviour):
+    def verify(self, run=None, **behaviour):
         (self.root / "bin" / "behaviour.json").write_text(json.dumps(behaviour))
-        return app.verify(dict(self.submitted_run), lambda message: None)
+        return app.verify({**self.submitted_run, **({"run": run} if run else {})}, lambda message: None)
 
     def test_download_cap_refuses_the_real_tarball(self):
         app.commit_archive = lambda run: app.fetch(ZLIB_ARCHIVE_URL, timeout=60, max_bytes=app.SOURCE_ARCHIVE_LIMIT)
@@ -156,6 +158,47 @@ class SourceFlow(unittest.TestCase):
         unproven = self.verify(**cases[0][0])
         self.assertEqual((unproven["flagged"], unproven["obligations"], unproven["evidence"][0]),
                          (True, {"proved": 3, "unproven": 101, "unknown": 0}, {**UNPROVEN_SITE, "line": 1}))
+
+    def investigate_unproven_run(self, **agent_behaviour):
+        """Verify a dispatched run with one unproven site, then run its queued investigation; returns the post."""
+        posted = []
+        self.enterContext(mock.patch.object(app, "request", lambda *arguments, **options: posted.append(arguments)))
+        result = self.verify(stdout=engine_output(counts=(3, 1, 0), unproven=[{**UNPROVEN_SITE, "solver_ms": 5}]),
+                             run="c" * 24)
+        queued_item = app.INVESTIGATIONS.get_nowait()
+        self.assertEqual((result["report"], queued_item["unproven"]), ("investigating", [UNPROVEN_SITE]))
+        self.assertTrue((queued_item["source_tree"] / "zlib.h").is_file())  # the tree outlives the verdict
+        (self.root / "bin" / "behaviour.json").write_text(json.dumps(agent_behaviour))
+        app.run_investigation(queued_item)
+        self.assertFalse(queued_item["work_directory"].exists())
+        url, body, headers = posted[0]
+        self.assertEqual((url, body["run"], headers), (f"{app.BASE}/internal/report", "c" * 24,
+                                                         {"Authorization": f"Bearer {app.WORKER_KEY}"}))
+        return body
+
+    def test_without_an_agent_the_report_is_the_labelled_unproven_list(self):
+        body = self.investigate_unproven_run()
+        self.assertEqual((body["status"], body["report"].splitlines()[-1]),
+                         ("ready", "- inflate.c:42 in inflate: out-of-bounds write. the write can leave its buffer"))
+        self.assertTrue(body["report"].startswith("No investigation agent is installed on this worker."))
+
+    def test_agent_gets_the_job_and_no_secrets(self):
+        agent = self.root / "bin" / "formallabs-investigate"
+        agent.write_text(FAKE_ENGINE_SCRIPT)
+        agent.chmod(0o755)
+        self.enterContext(mock.patch.dict(os.environ, {"ANTHROPIC_BASE_URL": "http://127.0.0.1:9"}))
+        self.enterContext(mock.patch.object(app, "WORKER_KEY", "worker_secret"))
+        body = self.investigate_unproven_run(stdout=json.dumps({"status": "failed", "report": "Not reproduced.", "findings": []}))
+        self.assertEqual((body["status"], body["report"]), ("failed", "Not reproduced."))
+        recorded_call = json.loads((self.root / "bin" / "call.json").read_text())
+        job = recorded_call["job"]
+        self.assertEqual((recorded_call["argv"][0], recorded_call["argv"][2]), ("--job", "--deadline"))
+        self.assertTrue(0 < job["deadline_s"] == int(recorded_call["argv"][3]) <= app.INVESTIGATION_BUDGET_SECONDS)
+        self.assertEqual({**job, "deadline_s": None, "source_dir": None},
+                         {"repo": "madler/zlib", "sha": "a" * 40, "recipe": {}, "source_dir": None,
+                          "unproven": [UNPROVEN_SITE], "deadline_s": None})
+        self.assertEqual(sorted(recorded_call["environment"]), ["ANTHROPIC_BASE_URL", "HOME", "LANG", "PATH", "TMPDIR"])
+        self.assertNotIn("secret", json.dumps(recorded_call["environment"]))
 
     def test_engine_call_is_scrubbed_and_cleaned_up(self):
         with mock.patch.object(app, "ENGINE_DEADLINE_SECONDS", 1), mock.patch.object(verifier, "COMMAND_GRACE_SECONDS", 1):
