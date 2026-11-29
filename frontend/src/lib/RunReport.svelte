@@ -39,6 +39,12 @@
   // The investigated groups: one with a sanitizer-confirmed PoC first, then the model's likely bugs, else in the engine's order
   const investigated = $derived(groups.filter((group) => group.entry).sort((first, second) => groupSortRank(first) - groupSortRank(second)));
   const uninvestigatedGroups = $derived(groups.filter((group) => !group.entry));
+  // "Not investigated": each group without an entry under the agent's status for it, then the entries none of them holds
+  // (same harness, file and kind, one of its lines, its status as reason) under their reason; true marks a list of groups
+  const notInvestigatedLists = $derived([...groupByReason(uninvestigatedGroups, (group) => group.status).map((list) => [...list, true]),
+    ...groupByReason((details?.not_investigated ?? []).filter((entry) => !uninvestigatedGroups.some((group) => group.status === entry.reason
+      && group.harness === entry.harness && group.file === entry.file && group.kind === entry.kind && group.lines?.includes(entry.line))),
+    (entry) => entry.reason).map((list) => [...list, false])]);
   // PoC sessions shown in no investigated group's row, listed on their own so that none is left out
   const sessionsWithoutRow = $derived(findings.filter((finding) => finding.verdict !== 'confirmed'
     && !investigated.some((group) => attemptsAt(group).includes(finding))));
@@ -288,19 +294,11 @@
       </ul>
     {/if}
 
-    {#if details.not_investigated?.length}
-      <h5>Not investigated <span class="count">· {uninvestigatedGroups.length ? `${count(uninvestigatedGroups.length, 'group', 'groups')} (${count(details.not_investigated.length, 'entry', 'entries')})` : count(details.not_investigated.length, 'entry', 'entries')}</span></h5>
-      <!-- A reason that cut whole groups lists those groups; any other reason (no harness, no time for a PoC session) its entries -->
-      {#each groupByReason(details.not_investigated, (entry) => entry.reason) as [reason, entries] (reason)}
-        {@const groupsSkipped = uninvestigatedGroups.filter((group) => group.status === reason)}
-        <details><summary>{groupsSkipped.length ? `${count(groupsSkipped.length, 'group', 'groups')} (${count(entries.length, 'entry', 'entries')})` : count(entries.length, 'entry', 'entries')}. The agent's reason: “{reason}”</summary>
-          <ul class="compact">
-            {#if groupsSkipped.length}
-              {#each groupsSkipped as group, index (index)}<li><span class="font-mono-code">{group.file}:{formatLineRanges(group.lines)}</span> <span class="quiet">{group.function} · {group.kind}</span></li>{/each}
-            {:else}
-              {#each entries as entry, index (index)}<li><span class="font-mono-code">{entry.file}:{entry.line}</span> <span class="quiet">{entry.kind}</span></li>{/each}
-            {/if}
-          </ul></details>
+    {#if notInvestigatedLists.length}
+      <h5>Not investigated <span class="count">· {uninvestigatedGroups.length ? `${count(uninvestigatedGroups.length, 'group', 'groups')} (${count(details.not_investigated?.length ?? 0, 'entry', 'entries')})` : count(details.not_investigated.length, 'entry', 'entries')}</span></h5>
+      {#each notInvestigatedLists as [reason, items, listsGroups], index (index)}
+        <details><summary>{count(items.length, ...(listsGroups ? ['group', 'groups'] : ['entry', 'entries']))}. The agent's reason: “{reason}”</summary>
+          <ul class="compact">{#each items as item, itemIndex (itemIndex)}<li><span class="font-mono-code">{item.file}:{listsGroups ? formatLineRanges(item.lines) : item.line}</span> <span class="quiet">{listsGroups ? `${item.function} · ` : ''}{item.kind}</span></li>{/each}</ul></details>
       {/each}
     {/if}
     <details open={status === 'failed'}><summary>Raw report (source)</summary>
