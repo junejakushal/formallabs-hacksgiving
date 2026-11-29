@@ -570,8 +570,7 @@ jobs:
 <li><strong>Commit and push.</strong> Open the FormalLabs job summary in GitHub Actions and follow its dashboard link.</li>
 </ol>
 <pre><code>{escape(snippet)}</code></pre>
-<p>Add a build recipe at <code>.formallabs/build.json</code> to have Forma prove the listed C sources at the pushed commit. Every obligation it cannot prove is counted as <strong>Unproven</strong>, which is not a confirmed bug, and the first 100 are listed by file and line.</p>
-<p>A commit with only a VIR JSON artifact at <code>.formallabs/vir.json</code> (up to 256 KiB) is checked from that artifact. <strong>Proved</strong> covers only the obligations analyzed from that artifact. <strong>Flagged</strong> means a check failed, and <strong>Inconclusive</strong> means the solver could not establish a result.</p>
+<p>Add a build recipe at <code>.formallabs/build.json</code> to have Forma prove the listed C sources at the pushed commit. Every obligation it cannot prove is counted as <strong>Unproven</strong>, which is not a confirmed bug, and the first 100 are listed by file and line. A commit with only a VIR JSON artifact at <code>.formallabs/vir.json</code> (up to 256 KiB) is checked from that artifact. <strong>Proved</strong> covers only the obligations analyzed from that artifact. <strong>Flagged</strong> means a check failed, and <strong>Inconclusive</strong> means the solver could not establish a result.</p>
 <p>Commits with neither file show <strong>Skipped</strong>. Results are advisory by default. Set <code>fail_on_flagged: true</code> under the reusable job’s <code>with</code> to fail on an unproven or flagged result.</p>"""
 
     def github_get(self, match):

@@ -473,7 +473,7 @@
             {#if runs.length === 0}
               <div class="empty-state">
                 <h4>No verification runs recorded yet</h4>
-                <p>Connect a repository and push a commit with a build recipe (.formallabs/build.json) or a VIR artifact to start a verification run.</p>
+                <p>Connect a repository and push a commit with a VIR artifact to start a verification run.</p>
               </div>
             {:else}
               <div class="table-wrap">
