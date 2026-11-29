@@ -435,9 +435,7 @@ def process(run):
 def expire_reports(conn):
     """Mark reports not back within REPORT_WAIT_SECONDS of the verdict timed out."""
     cutoff = datetime.fromtimestamp(time.time() - REPORT_WAIT_SECONDS, timezone.utc).isoformat(timespec="seconds")
-    for row in conn.execute("SELECT id FROM runs WHERE report_status='investigating' AND finished < ?", (cutoff,)).fetchall():
-        conn.execute("UPDATE runs SET report_status='timed out' WHERE id=?", (row["id"],))
-        event(conn, row["id"], "Investigation report timed out")
+    conn.execute("UPDATE runs SET report_status='timed out' WHERE report_status='investigating' AND finished < ?", (cutoff,))
 
 
 def worker():
