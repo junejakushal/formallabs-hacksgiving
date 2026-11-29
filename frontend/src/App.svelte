@@ -219,7 +219,7 @@
         </h1>
 
         <p class="hero-subtitle">
-          Forma checks memory-safety and undefined-behaviour obligations of a C project's sources at each pushed commit with a build recipe, on isolated Fly Sprites, and lists up to 100 of the ones it cannot prove by file and line.
+          Forma checks memory-safety and undefined-behaviour obligations of a C project's sources at each pushed commit with a build recipe, on isolated Fly Sprites, and lists up to 100 of the unproven ones by file and line.
         </p>
 
         <div class="hero-ctas">
