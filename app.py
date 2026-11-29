@@ -910,7 +910,7 @@ jobs:
                 return self.reply(401, {"error": "Invalid worker key"})
             try:
                 data = json.loads(raw)
-                if (not RUN_ID_PATTERN.fullmatch(data["run"])
+                if (("run" in data and not RUN_ID_PATTERN.fullmatch(data["run"]))  # an older dashboard sends no run
                         or not re.fullmatch(r"[a-z0-9_.-]+/[a-z0-9_.-]+", data["repo"])
                         or not re.fullmatch(r"[a-f0-9]{40}", data["sha"])
                         or (data["repo"] != REPO and not data.get("github_token"))):
