@@ -347,14 +347,14 @@ def post_report(run_id, status, report):
 
 
 def run_investigation(investigation):
-    """Investigate one queued run under a Sprite hold, remove its tree, and post its report."""
+    """Investigate one queued run, remove its tree, and post its report, all under a Sprite hold."""
     try:
         with held("formallabs-investigation"):
             try:
                 status, report = investigate(investigation)
             finally:
                 shutil.rmtree(investigation["work_directory"])
-        post_report(investigation["run"], status, report)
+            post_report(investigation["run"], status, report)  # before the hold ends, so the Sprite is awake for it
     except Exception:  # keep serving the queue; the dashboard marks this run's report timed out
         traceback.print_exc()
 
