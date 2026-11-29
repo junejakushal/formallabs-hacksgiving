@@ -25,7 +25,7 @@ from typing import Protocol
 
 SOURCE_ENTRY_LIMIT = 30000
 SOURCE_SIZE_LIMIT = 1024 ** 3
-COMMAND_GRACE_SECONDS = 10  # the engine's own hard stop is 5 s past its deadline, and it still writes JSON
+COMMAND_GRACE_SECONDS = 10  # each command honours --deadline; this margin lets it write its JSON and exit
 EVIDENCE_LIMIT = 100
 MESSAGE_LIMIT = 500
 ENGINE_ERROR = "Forma could not verify this commit."
