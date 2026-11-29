@@ -129,7 +129,7 @@ class ReportRoute(unittest.TestCase):
 
     def test_structured_copies_of_a_wrong_type_or_size_are_refused(self):
         self.add_run("9" * 24, "completed", "investigating", app.now())
-        refused_copies = [[], {"findings": []}, {"investigation": []}] + [{"findings": [], "investigation": [], **fault} for fault in (
+        refused_copies = [[], {"findings": []}, {"investigation": []}] + [{"findings": [], "investigation": [], **invalid_field} for invalid_field in (
             {"findings": {}}, {"findings": [{**FINDING, "line": "39"}]}, {"usd": True}, {"wall_s": float("nan")},  # with both keys,
             {"findings": [{**FINDING, "patch_checks": {"scope": True}}]}, {"investigation": [{**GROUP, "entry": {"confidence": "high"}}]},
             {"findings": [{**FINDING, "claim": "x" * app.REPORT_DETAILS_LIMIT}]})]  # so each is refused for its own fault

@@ -41,7 +41,7 @@
   const uninvestigatedGroups = $derived(groups.filter((group) => !group.entry));
   // "Not investigated": each group without an entry under the agent's status for it, then the entries none of them holds
   // (same harness, file and kind, one of its lines, its status as reason) under their reason; true marks a list of groups
-  const notInvestigatedLists = $derived([...groupByReason(uninvestigatedGroups, (group) => group.status).map((list) => [...list, true]),
+  const notInvestigatedSections = $derived([...groupByReason(uninvestigatedGroups, (group) => group.status).map((list) => [...list, true]),
     ...groupByReason((details?.not_investigated ?? []).filter((entry) => !uninvestigatedGroups.some((group) => group.status === entry.reason
       && group.harness === entry.harness && group.file === entry.file && group.kind === entry.kind && group.lines?.includes(entry.line))),
     (entry) => entry.reason).map((list) => [...list, false])]);
@@ -294,11 +294,11 @@
       </ul>
     {/if}
 
-    {#if notInvestigatedLists.length}
+    {#if notInvestigatedSections.length}
       <h5>Not investigated <span class="count">· {uninvestigatedGroups.length ? `${count(uninvestigatedGroups.length, 'group', 'groups')} (${count(details.not_investigated?.length ?? 0, 'entry', 'entries')})` : count(details.not_investigated.length, 'entry', 'entries')}</span></h5>
-      {#each notInvestigatedLists as [reason, items, listsGroups], index (index)}
-        <details><summary>{count(items.length, ...(listsGroups ? ['group', 'groups'] : ['entry', 'entries']))}. The agent's reason: “{reason}”</summary>
-          <ul class="compact">{#each items as item, itemIndex (itemIndex)}<li><span class="font-mono-code">{item.file}:{listsGroups ? formatLineRanges(item.lines) : item.line}</span> <span class="quiet">{listsGroups ? `${item.function} · ` : ''}{item.kind}</span></li>{/each}</ul></details>
+      {#each notInvestigatedSections as [reason, skippedItems, itemsAreGroups], sectionIndex (sectionIndex)}
+        <details><summary>{count(skippedItems.length, ...(itemsAreGroups ? ['group', 'groups'] : ['entry', 'entries']))}. The agent's reason: “{reason}”</summary>
+          <ul class="compact">{#each skippedItems as item, itemIndex (itemIndex)}<li><span class="font-mono-code">{item.file}:{itemsAreGroups ? formatLineRanges(item.lines) : item.line}</span> <span class="quiet">{itemsAreGroups ? `${item.function} · ` : ''}{item.kind}</span></li>{/each}</ul></details>
       {/each}
     {/if}
     <details open={status === 'failed'}><summary>Raw report (source)</summary>
