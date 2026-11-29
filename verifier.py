@@ -6,11 +6,11 @@
   directory. It refuses links and caps the member count and size; the standard library's `data`
   filter owns the path rules (absolute paths, `..`, device files).
 - `run_private` runs a private command with `--deadline`, kills its process group at
-  `deadline + COMMAND_GRACE`, and returns the one JSON object it wrote.
+  `deadline + COMMAND_GRACE_SECONDS`, and returns the one JSON object it wrote.
 - `source_result` maps the engine's output to a run result: the counts, and the unproven sites by
   file and line. The engine's message is shown only for a rejected recipe or a failed build.
 
-Used by app.py: `verify` (`FormaVerifier`, `errored`) and `verify_source` (the other three).
+Used by app.py: `verify` (`FormaVerifier`, `error_result`) and `verify_source` (the other three).
 NOTE. `filter="data"` needs Python 3.12 or later; the Dockerfile has 3.13.
 NOTE. Output outside the engine's schema 1 is an engine error, never a partial result.
 """
@@ -25,9 +25,9 @@ import zlib
 from collections.abc import Callable, Mapping
 from typing import Protocol
 
-SOURCE_FILE_LIMIT = 30000
+SOURCE_ENTRY_LIMIT = 30000
 SOURCE_SIZE_LIMIT = 1024 ** 3
-COMMAND_GRACE = 10  # the engine's own hard stop is 5 s past its deadline, and it still writes JSON
+COMMAND_GRACE_SECONDS = 10  # the engine's own hard stop is 5 s past its deadline, and it still writes JSON
 EVIDENCE_LIMIT = 100
 MESSAGE_LIMIT = 500
 ENGINE_ERROR = "Forma could not verify this commit."
@@ -78,19 +78,19 @@ class FormaVerifier:
                 "summary": f"{counts['proved']} proved, {counts['failed']} flagged, {counts['unknown']} inconclusive."}
 
 
-def errored(summary, revision=""):
+def error_result(summary, revision=""):
     """An errored run result whose summary is the plain reason."""
     return {"engine": "Forma SMT", "revision": revision, "flagged": False, "input_error": True, "summary": summary}
 
 
-def extract_source(archive, destination, file_limit=SOURCE_FILE_LIMIT, size_limit=SOURCE_SIZE_LIMIT):
+def extract_source(archive, destination, entry_limit=SOURCE_ENTRY_LIMIT, size_limit=SOURCE_SIZE_LIMIT):
     try:
-        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
+        with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as tar_archive:
             members, total_size = [], 0
-            for member in bundle:  # check every member before extracting any
+            for member in tar_archive:  # check every member before extracting any
                 total_size += member.size
-                if len(members) == file_limit:
-                    raise SourceRejected(f"The commit's archive has more than {file_limit} entries.")
+                if len(members) == entry_limit:
+                    raise SourceRejected(f"The commit's archive has more than {entry_limit} entries.")
                 if total_size > size_limit:
                     raise SourceRejected(f"The commit has more than {size_limit / 2 ** 20:g} MiB of files.")
                 if member.issym() or member.islnk():
@@ -99,17 +99,17 @@ def extract_source(archive, destination, file_limit=SOURCE_FILE_LIMIT, size_limi
                                          "which FormalLabs does not extract.")
                 members.append(member)
             # The data filter refuses absolute paths, `..`, device files and links out of the tree.
-            bundle.extractall(destination, members=members, filter="data")
+            tar_archive.extractall(destination, members=members, filter="data")
     except tarfile.FilterError as error:
         raise SourceRejected("The commit's archive has an entry FormalLabs does not extract: "
                              f"{error.tarinfo.name.split('/', 1)[-1]}.") from None
     except (tarfile.ReadError, EOFError, zlib.error, gzip.BadGzipFile):
         raise SourceRejected("The commit's archive could not be read.") from None
     # GitHub's archives hold one directory, `owner-repo-sha7/`; the local mode's holds `source/`.
-    top = list(destination.iterdir()) if destination.exists() else []
-    if len(top) != 1 or not top[0].is_dir():
+    top_entries = list(destination.iterdir()) if destination.exists() else []
+    if len(top_entries) != 1 or not top_entries[0].is_dir():
         raise SourceRejected("The commit's archive does not hold one top-level directory.")
-    return top[0]
+    return top_entries[0]
 
 
 def run_private(command, arguments, deadline, environment, scratch):
@@ -121,9 +121,9 @@ def run_private(command, arguments, deadline, environment, scratch):
         raise PrivateCommandFailed(f"{command.name} could not start: {error}") from None
     with process:
         try:
-            output, _ = process.communicate(timeout=deadline + COMMAND_GRACE)
+            output, _ = process.communicate(timeout=deadline + COMMAND_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
-            raise PrivateCommandFailed(f"{command.name} did not finish within {deadline + COMMAND_GRACE} s") from None
+            raise PrivateCommandFailed(f"{command.name} did not finish within {deadline + COMMAND_GRACE_SECONDS} s") from None
         finally:
             try:
                 os.killpg(process.pid, signal.SIGKILL)  # leave no compiler or jail of the command behind
@@ -145,7 +145,7 @@ def source_result(outcome, revision):
             raise ValueError("not schema 1")
         if status in ("recipe_error", "build_error"):
             reason = "The build recipe was rejected" if status == "recipe_error" else "The project did not build"
-            return errored(f"{reason}: {message[:MESSAGE_LIMIT]}", revision)
+            return error_result(f"{reason}: {message[:MESSAGE_LIMIT]}", revision)
         if status not in ("ok", "deadline"):
             raise ValueError(f"status {status}")
         proved, unproven_count, unknown = (outcome["counts"][name] for name in ("proved", "unproven", "unknown"))
@@ -155,7 +155,7 @@ def source_result(outcome, revision):
                 type(site[field]) is kind for site in unproven for field, kind in UNPROVEN_FIELDS.items()):
             raise ValueError("malformed counts or sites")
     except (KeyError, TypeError, ValueError):
-        return errored(ENGINE_ERROR, revision)
+        return error_result(ENGINE_ERROR, revision)
     # A run stopped at its deadline is never Proved: some obligations were not attempted.
     verdict = "Unproven" if unproven_count else "Proved" if status == "ok" and not unknown else "Inconclusive"
     summary = f"{proved} proved, {unproven_count} unproven, {unknown} inconclusive."

@@ -64,7 +64,7 @@ VIR_LIMIT = 256 * 1024
 RECIPE = ".formallabs/build.json"
 RECIPE_LIMIT = 64 * 1024
 SOURCE_ARCHIVE_LIMIT = 64 * 1024 ** 2
-ENGINE_DEADLINE = 25  # with the engine's grace, the call ends well inside the dashboard's 50 s wait
+ENGINE_DEADLINE_SECONDS = 25  # with the engine's grace, the call ends well inside the dashboard's 50 s wait
 FRONTEND_DIST = Path(__file__).resolve().parent / "frontend" / "dist"
 
 
@@ -201,35 +201,37 @@ def commit_archive(run):
     return archive
 
 
-def engine_environment(work):
+def engine_environment(work_directory):
     """The private commands' environment: an allowlist with no token and no worker key."""
-    scratch = str(work / "tmp")
-    return {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8", "HOME": scratch, "TMPDIR": scratch}
+    scratch_directory = str(work_directory / "tmp")
+    return {"PATH": os.environ.get("PATH", os.defpath), "LANG": "C.UTF-8",
+            "HOME": scratch_directory, "TMPDIR": scratch_directory}
 
 
 def verify_source(run, emit):
     """Prove the commit's sources with forma's private engine, from its build recipe."""
-    work = Path(tempfile.mkdtemp(prefix="formallabs-"))  # holds archive/ (the tree) and tmp/ (scratch)
-    (work / "tmp").mkdir()
+    work_directory = Path(tempfile.mkdtemp(prefix="formallabs-"))  # holds archive/ (the tree) and tmp/ (scratch)
+    (work_directory / "tmp").mkdir()
     try:
         emit("Downloading the commit's source")
         try:
             archive = commit_archive(run)
         except ValueError:
             raise verifier.SourceRejected(f"The commit's archive exceeds {SOURCE_ARCHIVE_LIMIT >> 20} MiB.") from None
-        tree = verifier.extract_source(archive, work / "archive")
+        source_tree = verifier.extract_source(archive, work_directory / "archive")
         emit("Proving the commit's sources with Forma SMT")
-        outcome = verifier.run_private(Path(FORMA_ROOT, "bin", "formallabs-verify"),
-                                       ["--source", str(tree), "--recipe", str(tree / RECIPE)],
-                                       ENGINE_DEADLINE, engine_environment(work), work / "tmp")
-        return verifier.source_result(outcome, FORMA_REVISION)
+        engine_output = verifier.run_private(Path(FORMA_ROOT, "bin", "formallabs-verify"),
+                                             ["--source", str(source_tree), "--recipe", str(source_tree / RECIPE)],
+                                             ENGINE_DEADLINE_SECONDS, engine_environment(work_directory),
+                                             work_directory / "tmp")
+        return verifier.source_result(engine_output, FORMA_REVISION)
     except verifier.SourceRejected as error:
-        return verifier.errored(str(error), FORMA_REVISION)
+        return verifier.error_result(str(error), FORMA_REVISION)
     except verifier.PrivateCommandFailed as error:
         print(f"Forma engine failed for {run['repo']}@{run['sha']}: {error}", file=sys.stderr)
-        return verifier.errored(verifier.ENGINE_ERROR, FORMA_REVISION)
+        return verifier.error_result(verifier.ENGINE_ERROR, FORMA_REVISION)
     finally:
-        shutil.rmtree(work)
+        shutil.rmtree(work_directory)
 
 
 def verify(run, emit):
@@ -237,11 +239,11 @@ def verify(run, emit):
         return {"engine": "Forma SMT", "skipped": True, "flagged": False,
                 "summary": "Forma is not enabled for this repository."}
     if not run.get("github_token") and not LOCAL:
-        return verifier.errored("The worker has no access to this repository.", FORMA_REVISION)
+        return verifier.error_result("The worker has no access to this repository.", FORMA_REVISION)
     try:
         recipe = snapshot(run, RECIPE, RECIPE_LIMIT)
     except ValueError:  # not a regular file, or over the limit
-        return verifier.errored(f"The build recipe {RECIPE} is not a file of at most {RECIPE_LIMIT >> 10} KiB.",
+        return verifier.error_result(f"The build recipe {RECIPE} is not a file of at most {RECIPE_LIMIT >> 10} KiB.",
                                 FORMA_REVISION)
     if recipe is not None:
         return verify_source(run, emit)
