@@ -323,8 +323,8 @@
         </li>
       </ol>
       <p class="explain-outcome">
-        A run is <strong>Proved</strong> when every obligation is proved, <strong>Unproven</strong> when a proof fails at a line of your code,
-        or <strong>Inconclusive</strong> when one is left unsettled. Without a build recipe, a commit is <strong>Skipped</strong>.
+        A run is <strong>Proved</strong> when every obligation is proved, <strong>Unproven</strong> when a proof fails at a line of your code
+        (an AI agent is then sent to investigate), or <strong>Inconclusive</strong> when one is left unsettled. Without a build recipe, a commit is <strong>Skipped</strong>.
       </p>
     </div>
   </section>
