@@ -842,12 +842,9 @@ jobs:
     align-items: center;
     gap: 48px;
   }
-  @media (max-width: 960px) {  /* one left-aligned column, without the cube, so the explanation follows the hero */
+  @media (max-width: 960px) {  /* one left-aligned column, the pipeline under the text */
     .hero-container {
       grid-template-columns: 1fr;
-    }
-    .hero-right {
-      display: none;
     }
   }
 
