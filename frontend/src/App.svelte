@@ -1489,16 +1489,16 @@ jobs:
     background: rgba(244, 63, 94, 0.22);
   }
 
-  /* Setup View */
+  /* Setup View: columns may shrink below their longest line, so the snippet's long line scrolls inside its pre */
   .setup-grid {
     display: grid;
-    grid-template-columns: 1.1fr 0.9fr;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
     gap: 28px;
     align-items: start;
   }
   @media (max-width: 900px) {
     .setup-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
   .setup-steps h3 {
