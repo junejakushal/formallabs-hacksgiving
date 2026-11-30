@@ -25,7 +25,7 @@
       side: 'below', from: 2.5, to: 4.2 },
     { name: 'Proofs', detail: 'proved, or unproven', color: '#10b981', anchor: [2.2, -1.13, 0.23], side: 'below',
       from: 4.0, to: 6.6, again: 12.0 },
-    { name: 'Agent', detail: 'sent where a proof fails', color: '#ede9fe', anchor: [0.44, 2.4, 0.4], side: 'left',
+    { name: 'Agent', detail: 'sent where a proof fails', color: '#ede9fe', anchor: [0.36, 2.28, 0.17], side: 'left',
       from: 6.6, to: 8.6, leaves: 11.9 },
     { name: 'Sanitizer', detail: 'confirms the bug', color: '#f43f5e', anchor: [1.4, 2.75, 0], side: 'above',
       from: 8.6, to: 10.1, leaves: 11.9 },
@@ -37,7 +37,7 @@
   const DESCRIPTION = 'How FormalLabs works, in six steps. 1, Code: tiles of source code drift in. 2, Verification IR: ' +
     'they pass into a glowing prism, the Verification IR. 3, Proofs: a lattice of cubes comes out, one per proof ' +
     'obligation, and they turn green one after another as they are proved; one turns a dim red, its proof failed. ' +
-    '4, Agent: that cube lifts out, and an AI agent circles it. 5, Sanitizer: a red flash, and the cube glows red: ' +
+    '4, Agent: that cube lifts out, and an AI agent flies to it. 5, Sanitizer: a red flash, and the cube glows red: ' +
     'the sanitizer confirms the bug. 6, Patch: a patch slots onto the cube, it turns green and drops back into the ' +
     'lattice, now all green.';
 

@@ -14,7 +14,7 @@
 // can be drawn directly. The scene is the same at every width: three code tiles and a 3 by 3 lattice, one cube deep.
 // NOTE. draw(PATCH_MOMENT, true) is the summary still for reduced motion, framed as at the start: the code tiles stay
 //       in place, the patched cube is green with a faint red glow behind it for the sanitizer and a dashed line back
-//       to its slot, and the orb is where it circles in the Agent stage, so every stage shows in one frame.
+//       to its slot, and the orb is where it hovers in the Agent stage, so every stage shows in one frame.
 // NOTE. The canvas is transparent over the page's black, so HeroPipeline.svelte can draw the still's path behind it.
 // NOTE. The labels' anchors and times are HeroPipeline.svelte's stages; they follow this timeline and layout.
 // Imported by HeroPipeline.svelte only after the first contentful paint, so three.js is not in the first bundle.
@@ -156,7 +156,7 @@ export function buildScene(canvas) {
   // From the cube's left, where the approach ends, round to its front-left (the camera's side) for the sanitizer's
   // flash and back to its left while the patch goes on, clear of the patch and of the labels above and right of it
   const orbitAt = (time) => {
-    const angle = Math.PI - 1.2 * pulse(time, 7.8, 10.6);
+    const angle = Math.PI - 1.2 * Math.sin(Math.PI * phase(time, 7.8, 10.6));  // eased, so it starts and stops gently
     return failing.userData.slot.clone()
       .add(new Vector3(0.8 * Math.cos(angle), liftAt(time) + 0.4 * Math.sin(angle), 0.8 * Math.sin(angle)));
   };
@@ -246,7 +246,8 @@ export function buildScene(canvas) {
     liftedCubeTether.scale.y = Math.max(0.001, lift - 0.46);
     liftedCubeTether.material.opacity = 0.8 * unit(lift - 0.46);
     liftedCubeTether.visible = lift > 0.46;
-    // The orb approaches, swings round the cube and leaves; the summary shows it where it is in the Agent stage
+    // The orb approaches, swings to the cube's front and back, and leaves; the summary shows it where it is in the
+    // Agent stage
     const orbScale = phase(time, 6.8, 7.1) * (1 - phase(time, 11.5, 11.9));
     orb.position.copy(orbAt(summary ? 8.2 : time));
     orb.scale.setScalar(Math.max(0.001, orbScale));
