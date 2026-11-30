@@ -7,7 +7,8 @@
 - Worker (`FORMALLABS_WORKER_ONLY=1`): `/internal/verify` runs forma's private engine on the
   pushed commit's source when it has `.formallabs/build.json`, proves `.formallabs/vir.json` when
   it has only that, and skips it otherwise. A source run with unproven sites is queued for the
-  private agent, run one at a time under a Sprite hold, and its report is posted to the dashboard.
+  private agent and run one at a time, and its report is posted to the dashboard. A Sprite hold is
+  taken before the verdict is sent and kept until the last queued investigation has posted its report.
 
 NOTE. The private commands live under `FORMALLABS_FORMA_ROOT/bin`; verifier.py runs them.
 NOTE. `FORMALLABS_LOCAL_FIXTURE=1` reads the commit from the worker's working directory.
@@ -225,27 +226,52 @@ def call_tasks_api(http_method, task_name, request_body=None):
         print(f"Tasks API call failed: {error}", file=sys.stderr)
 
 
+class SpriteHold:
+    """A Tasks API task that keeps the Sprite awake while it has holders: PUT at the first acquire and every
+    HOLD_REFRESH_SECONDS, DELETEd at the last release. Off a Sprite, only the holders are counted."""
+
+    def __init__(self, task_name):
+        self.task_name = task_name
+        self.holders = 0
+        self.lock = threading.Lock()  # one transition at a time, so a DELETE never lands after a newer PUT
+        self.release_requested = threading.Event()  # ends the renewal thread
+        self.renewal_thread = None  # set while the task exists
+
+    def renew_task(self):
+        while not self.release_requested.wait(HOLD_REFRESH_SECONDS):
+            call_tasks_api("PUT", self.task_name, {"expire": "5m"})  # PUT creates the task or renews its expiry
+
+    def acquire(self):
+        with self.lock:
+            self.holders += 1
+            if self.holders == 1 and SPRITE_API_SOCKET.exists():  # the first holder on a Sprite creates the task
+                call_tasks_api("PUT", self.task_name, {"expire": "5m"})  # done before acquire returns
+                self.release_requested.clear()
+                self.renewal_thread = threading.Thread(target=self.renew_task, daemon=True)
+                self.renewal_thread.start()
+
+    def release(self):
+        with self.lock:
+            self.holders -= 1
+            if self.holders == 0 and self.renewal_thread:  # the last holder stops the renewals and deletes the task
+                self.release_requested.set()
+                self.renewal_thread.join()
+                self.renewal_thread = None
+                call_tasks_api("DELETE", self.task_name)
+
+
 @contextmanager
 def held(task_name):
-    """Keep the Sprite awake for the block: a Tasks API task, renewed every minute and deleted afterwards."""
-    if not SPRITE_API_SOCKET.exists():  # not on a Sprite
-        yield
-        return
-    release_requested = threading.Event()
-
-    def renew_task():
-        while not release_requested.wait(HOLD_REFRESH_SECONDS):
-            call_tasks_api("PUT", task_name, {"expire": "5m"})  # PUT creates the task or renews its expiry
-
-    call_tasks_api("PUT", task_name, {"expire": "5m"})
-    renewal_thread = threading.Thread(target=renew_task, daemon=True)
-    renewal_thread.start()
+    """Keep the Sprite awake for the block, with a hold of the block's own on the task."""
+    hold = SpriteHold(task_name)
+    hold.acquire()
     try:
         yield
     finally:
-        release_requested.set()
-        renewal_thread.join()
-        call_tasks_api("DELETE", task_name)
+        hold.release()
+
+
+INVESTIGATION_HOLD = SpriteHold("formallabs-investigation")  # one holder per queued or running investigation
 
 
 def commit_archive(run):
@@ -305,12 +331,16 @@ def verify_source(run, emit, recipe_bytes):
 
 
 def queue_investigation(run, recipe_bytes, source_tree, unproven_sites, work_directory):
-    """Queue the agent's investigation of a run's unproven sites; "investigating", or "skipped" when full."""
+    """Queue the agent's investigation of a run's unproven sites; "investigating", or "skipped" when full. A queued
+    investigation holds INVESTIGATION_HOLD from before the verdict is sent until run_investigation releases it."""
+    investigation = {"run": run["run"], "repo": run["repo"], "sha": run["sha"], "recipe": recipe_bytes,
+                     "source_tree": source_tree, "unproven": unproven_sites, "work_directory": work_directory,
+                     "queued_at": time.monotonic()}
+    INVESTIGATION_HOLD.acquire()  # before the item can be taken, so its release never comes first
     try:
-        INVESTIGATION_QUEUE.put_nowait({"run": run["run"], "repo": run["repo"], "sha": run["sha"],
-                                        "recipe": recipe_bytes, "source_tree": source_tree, "unproven": unproven_sites,
-                                        "work_directory": work_directory, "queued_at": time.monotonic()})
+        INVESTIGATION_QUEUE.put_nowait(investigation)
     except queue.Full:
+        INVESTIGATION_HOLD.release()  # a skipped run holds nothing
         return "skipped"
     return "investigating"
 
@@ -406,16 +436,17 @@ def post_report(run_id, status, report, details=None):
 
 
 def run_investigation(investigation):
-    """Investigate one queued run, remove its tree, and post its report, all under a Sprite hold."""
+    """Investigate one queued run, remove its tree, and post its report; then release the hold it took when queued."""
     try:
-        with held("formallabs-investigation"):
-            try:
-                status, report, details = investigate(investigation)
-            finally:
-                shutil.rmtree(investigation["work_directory"])
-            post_report(investigation["run"], status, report, details)  # before the hold ends, so the Sprite is awake for it
+        try:
+            status, report, details = investigate(investigation)
+        finally:
+            shutil.rmtree(investigation["work_directory"])
+        post_report(investigation["run"], status, report, details)  # before the release, so the Sprite is awake for it
     except Exception:  # keep serving the queue; the dashboard marks this run's report timed out
         traceback.print_exc()
+    finally:
+        INVESTIGATION_HOLD.release()  # the last holder's release deletes the task
 
 
 def investigator():

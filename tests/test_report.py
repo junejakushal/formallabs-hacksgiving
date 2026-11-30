@@ -1,9 +1,11 @@
-"""Tests for the report path: the dashboard's `/internal/report`, its structured copy, its expiry, and the Sprite hold;
+"""Tests for the report path: the dashboard's `/internal/report`, its structured copy, its expiry, and the Sprite holds;
 and the run page's access check with each session's visible repositories cached.
 
 - The dashboard runs as a real HTTP server on a loopback port with a scratch database. The
   worker's dispatch reply is replaced, so a report can be posted before the verdict is recorded.
 - The hold runs curl against a fake Tasks API on a Unix socket in a scratch directory.
+- The investigation's hold is taken by `queue_investigation` and released by `run_investigation`, with
+  the agent and the report's post replaced, on a fresh queue of two.
 - The access check replaces GitHub's repository listing (`github_access.repositories`) with a function.
 
 NOTE. The replaced dispatch and the fake socket are provisional stand-ins. The real Tasks API is
@@ -12,6 +14,7 @@ NOTE. The replaced dispatch and the fake socket are provisional stand-ins. The r
 import http.client
 import json
 import os
+import queue
 import socketserver
 import sys
 import tempfile
@@ -220,21 +223,77 @@ class FakeTasksApi(BaseHTTPRequestHandler):
         pass  # a Unix socket has no client address to log
 
 
+def fake_tasks_api(test_case):
+    """Start the fake Tasks API for one test and point the app's socket at it; returns the server."""
+    socket_path = Path(test_case.enterContext(tempfile.TemporaryDirectory())) / "api.sock"
+    server = socketserver.ThreadingUnixStreamServer(str(socket_path), FakeTasksApi)
+    server.recorded_requests = []
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    test_case.addCleanup(server.server_close)
+    test_case.addCleanup(server.shutdown)
+    test_case.enterContext(mock.patch.object(app, "SPRITE_API_SOCKET", socket_path))
+    return server
+
+
 class SpriteHold(unittest.TestCase):
     def test_hold_is_renewed_and_deleted(self):
-        socket_path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "api.sock"
-        server = socketserver.ThreadingUnixStreamServer(str(socket_path), FakeTasksApi)
-        server.recorded_requests = []
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        with mock.patch.object(app, "SPRITE_API_SOCKET", socket_path), mock.patch.object(app, "HOLD_REFRESH_SECONDS", 0.2):
+        server = fake_tasks_api(self)
+        with mock.patch.object(app, "HOLD_REFRESH_SECONDS", 0.2):
             with app.held("formallabs-investigation"):
                 time.sleep(0.5)
         expected_renewal = ("PUT", "/v1/tasks/formallabs-investigation", {"expire": "5m"})
         self.assertEqual((server.recorded_requests[:2], server.recorded_requests[-1]),
                          ([expected_renewal, expected_renewal], ("DELETE", "/v1/tasks/formallabs-investigation", None)))
         self.assertTrue(all(recorded_request == expected_renewal for recorded_request in server.recorded_requests[:-1]))
+
+
+INVESTIGATION_TASK_PUT = ("PUT", "/v1/tasks/formallabs-investigation", {"expire": "5m"})
+INVESTIGATION_TASK_DELETE = ("DELETE", "/v1/tasks/formallabs-investigation", None)
+
+
+class InvestigationHold(unittest.TestCase):
+    def setUp(self):
+        self.server = fake_tasks_api(self)
+        self.scratch_directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(mock.patch.object(app, "INVESTIGATION_QUEUE", queue.Queue(maxsize=2)))
+        self.enterContext(mock.patch.object(app, "investigate", lambda investigation: ("ready", "Report.", None)))
+        self.posted_reports = []  # each posted report's run, with the Tasks API calls made before it was posted
+        self.enterContext(mock.patch.object(app, "post_report", lambda run_id, *report: self.posted_reports.append(
+            (run_id, list(self.server.recorded_requests)))))
+        self.addCleanup(self.run_queued_investigations)  # so a failed test leaves no holder to the next one
+
+    def queue_investigation(self, run_id):
+        """Queue an investigation as an unproven verdict does; returns "investigating" or "skipped"."""
+        work_directory = Path(tempfile.mkdtemp(dir=self.scratch_directory))
+        return app.queue_investigation({"run": run_id, "repo": app.REPO, "sha": "b" * 40}, b"{}",
+                                       work_directory / "archive", [], work_directory)
+
+    def run_queued_investigations(self):
+        """Run the queued investigations in order, as the investigator thread does."""
+        while not app.INVESTIGATION_QUEUE.empty():
+            app.run_investigation(app.INVESTIGATION_QUEUE.get_nowait())
+
+    def test_queueing_an_investigation_puts_the_task_before_it_returns(self):
+        self.assertEqual(self.queue_investigation("a" * 24), "investigating")
+        self.assertEqual(self.server.recorded_requests, [INVESTIGATION_TASK_PUT])
+
+    def test_overlapping_investigations_delete_the_task_once_after_the_second(self):
+        self.queue_investigation("a" * 24)
+        self.queue_investigation("b" * 24)  # queued while the first still holds the task
+        app.run_investigation(app.INVESTIGATION_QUEUE.get_nowait())
+        self.assertEqual(self.server.recorded_requests, [INVESTIGATION_TASK_PUT])  # the second still holds it
+        app.run_investigation(app.INVESTIGATION_QUEUE.get_nowait())
+        self.assertEqual(self.server.recorded_requests, [INVESTIGATION_TASK_PUT, INVESTIGATION_TASK_DELETE])
+        # Each report was posted while the task was live
+        self.assertEqual(self.posted_reports, [("a" * 24, [INVESTIGATION_TASK_PUT]), ("b" * 24, [INVESTIGATION_TASK_PUT])])
+
+    def test_full_queue_leaves_no_hold_behind(self):
+        self.assertEqual([self.queue_investigation(run_id * 24) for run_id in "abc"],
+                         ["investigating", "investigating", "skipped"])
+        self.assertEqual(self.server.recorded_requests, [INVESTIGATION_TASK_PUT])  # the skipped run made no call
+        self.run_queued_investigations()
+        self.assertEqual(self.server.recorded_requests, [INVESTIGATION_TASK_PUT, INVESTIGATION_TASK_DELETE])
+        self.assertEqual([run_id for run_id, _ in self.posted_reports], ["a" * 24, "b" * 24])
 
 
 if __name__ == "__main__":
