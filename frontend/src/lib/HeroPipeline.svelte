@@ -94,7 +94,7 @@
       try {
         pipeline = await import('./heroScene.js');
         if (stopped) return;
-        scene = pipeline.buildScene(canvas, host.clientWidth < 520);
+        scene = pipeline.buildScene(canvas);
       } catch (error) {
         console.error('The hero animation could not start; its stages show as text instead.', error);
         mode = 'row';

@@ -7,12 +7,12 @@
 //   8.7 s   Sanitizer        a red flash, and the cube glows red: the sanitizer confirms the bug
 //   10.0 s  Patch            a patch slots onto the cube; it turns green and drops back into the lattice
 //   12.9 s                   the lattice shrinks away and the loop starts again
-// buildScene(canvas, compact) draws into the canvas and returns draw(time, summary), resize(width, height, anchors)
-// and dispose(). Every object's state is a function of the time in the loop alone, so any moment can be drawn directly.
+// buildScene(canvas) draws into the canvas and returns draw(time, summary), resize(width, height, anchors) and
+// dispose(). Every object's state is a function of the time in the loop alone, so any moment can be drawn directly.
+// The scene is the same at every width: three code tiles and a 3 by 3 lattice, one cube deep.
 // NOTE. draw(PATCH_MOMENT, true) is the summary still for reduced motion: the code tiles stay in place, the failing
 //       cube stays red under its green patch, and the orb is where it circles in the Agent stage, so every stage shows
 //       in one frame.
-// NOTE. `compact` (a phone) draws fewer code tiles and a lattice one cube deep.
 // NOTE. The labels' anchors and times are HeroPipeline.svelte's stages; they follow this timeline.
 // Imported by HeroPipeline.svelte only after the first contentful paint, so three.js is not in the first bundle.
 import {
@@ -45,7 +45,7 @@ function paintTexture(width, height, paint) {
 }
 const outline = (geometry, color) => new LineSegments(new EdgesGeometry(geometry), new LineBasicMaterial({ color }));
 
-export function buildScene(canvas, compact) {
+export function buildScene(canvas) {
   const renderer = new WebGLRenderer({ canvas, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor('#000000');  // the page's own black
@@ -87,7 +87,7 @@ export function buildScene(canvas, compact) {
       });
   });
   const tileGeometry = new BoxGeometry(1.1, 0.69, 0.04);
-  const tileCount = compact ? 3 : 4;
+  const tileCount = 3;
   const tiles = [];
   for (let index = 0; index < tileCount; index++) {
     const tile = new Mesh(tileGeometry, new MeshBasicMaterial({ map: codeTexture, transparent: true }));
@@ -108,26 +108,24 @@ export function buildScene(canvas, compact) {
   const prismGlow = glow('#8b5cf6');
   prismGlow.position.copy(prismCenter);
 
-  // Proofs: a 3 by 3 wall of cubes, two deep (one when compact), numbered left to right in the order they are proved
+  // Proofs: a 3 by 3 wall of cubes, numbered column by column, bottom to top, in the order they are proved
   const cubeGeometry = new BoxGeometry(0.46, 0.46, 0.46);
-  const depth = compact ? 1 : 2;
   const cubes = [];
-  for (let column = 0; column < 3; column++) for (let row = 0; row < 3; row++) for (let layer = 0; layer < depth; layer++) {
+  for (let column = 0; column < 3; column++) for (let row = 0; row < 3; row++) {
     const cube = new Mesh(cubeGeometry, new MeshStandardMaterial({ color: '#101016', roughness: 0.4,
       metalness: 0.3 }));
     cube.add(outline(cubeGeometry));
-    cube.userData.slot = new Vector3(2.2 + (column - 1) * 0.8, (row - 1) * 0.8 - 0.1, (layer - depth + 1) * 0.8);
+    cube.userData.slot = new Vector3(2.2 + (column - 1) * 0.8, (row - 1) * 0.8 - 0.1, 0);
     cubes.push(cube);
     scene.add(cube);
-    if (layer === depth - 1) {  // the front face's slots are outlined, dimly, while their cubes are away
-      const slotOutline = outline(cubeGeometry, '#71717a');
-      slotOutline.material.transparent = true;
-      slotOutline.position.copy(cube.userData.slot);
-      cube.userData.slotOutline = slotOutline;
-      scene.add(slotOutline);
-    }
+    // Each slot is outlined, dimly, while its cube is away
+    const slotOutline = outline(cubeGeometry, '#71717a');
+    slotOutline.material.transparent = true;
+    slotOutline.position.copy(cube.userData.slot);
+    cube.userData.slotOutline = slotOutline;
+    scene.add(slotOutline);
   }
-  const failingIndex = (3 + 2) * depth + depth - 1;  // the middle column's top front cube
+  const failingIndex = 3 + 2;  // the middle column's top cube
   const failing = cubes[failingIndex];
 
   // Agent: a bright orb with a lavender glow, its own color
@@ -189,12 +187,9 @@ export function buildScene(canvas, compact) {
       cube.material.emissive.lerpColors(pending, proved, proves);
       cube.material.emissiveIntensity = 0.3 + 0.5 * proves + 0.6 * pulse(time, 12.1, 12.8);
       // Its slot's outline shows while the cube is away: before it comes, while it is lifted, after it vanishes
-      const slotOutline = cube.userData.slotOutline;
-      if (slotOutline) {
-        const away = Math.max(1 - emerge, vanish, index === failingIndex ? lift / 1.5 : 0);
-        slotOutline.material.opacity = 0.6 * away;
-        slotOutline.visible = away > 0;
-      }
+      const away = Math.max(1 - emerge, vanish, index === failingIndex ? lift / 1.5 : 0);
+      cube.userData.slotOutline.material.opacity = 0.6 * away;
+      cube.userData.slotOutline.visible = away > 0;
     });
     // Agent: the failing cube lifts out and back; the sanitizer turns it red, the patch green (the summary keeps it red)
     const confirmed = phase(time, 8.7, 9.1), fixed = summary ? 0 : phase(time, 10.7, 11.1);
