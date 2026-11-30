@@ -546,7 +546,7 @@
             {#if runs.length === 0}
               <div class="empty-state">
                 <h4>No verification runs recorded yet</h4>
-                <p>Connect a repository and push a commit with a VIR artifact to start a verification run.</p>
+                <p>Connect a repository and push a commit with a build recipe to start a verification run.</p>
               </div>
             {:else}
               <div class="table-wrap">
@@ -675,10 +675,10 @@ jobs:
   <section class="spotlight-horizon final-cta-section">
     <div class="final-cta-inner">
       <h2 class="final-h2 font-serif-display text-gradient-metallic">
-        Verification reimagined.<br />Available today.
+        Formal verification,<br />on every push.
       </h2>
       <p class="final-sub">
-        Connect your repository in two minutes and evaluate every commit on isolated Fly Sprites.
+        Connect your repository, and every push is formally verified on an isolated Fly.io Sprite.
       </p>
       <div class="hero-ctas" style="justify-content: center;">
         {#if authState.githubSignedIn}
@@ -718,7 +718,7 @@ jobs:
             <span class="brand-text">FormalLabs</span>
           </div>
           <p class="footer-addr">
-            Sprite-hosted CI verification of Forma SMT proof obligations.
+            Formal verification of every push with our trusted Verification IR, on Fly.io Sprites.
           </p>
           <div class="operational-pill font-mono-code">
             <span class="pulse-dot" style="color: #10b981;"></span>
@@ -734,10 +734,10 @@ jobs:
         </div>
 
         <div class="footer-col">
-          <h4>Engines</h4>
-          <a href="#dashboard">Forma SMT Solver</a>
-          <a href="#dashboard">VIR JSON Artifact</a>
-          <a href="#dashboard">Bounded Proof Obligations</a>
+          <h4>Verification</h4>
+          <a href="#formal-verification">Trusted Verification IR</a>
+          <a href="#formal-verification">Proof obligations</a>
+          <a href="#formal-verification">AI investigation</a>
         </div>
 
         <div class="footer-col">

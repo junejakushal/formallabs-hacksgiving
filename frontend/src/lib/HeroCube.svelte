@@ -2,16 +2,17 @@
   let activeRing = $state(0);
   let hoveredCell = $state(-1);
 
+  // The kinds of proof obligation a memory access gets, as decoration: the accent tile is one that goes to investigation
   const cells = [
-    { id: 0, label: 'P(0,0)', state: 'proved', code: '0 ≤ 0' },
-    { id: 1, label: 'P(0,1)', state: 'proved', code: '0 ≤ 1' },
-    { id: 2, label: 'P(0,2)', state: 'proved', code: '0 ≤ 2' },
-    { id: 3, label: 'P(1,0)', state: 'proved', code: '0 ≤ 1' },
-    { id: 4, label: 'P(1,1)', state: 'accent', code: 'INV' },
-    { id: 5, label: 'P(1,2)', state: 'proved', code: '1 ≤ 2' },
-    { id: 6, label: 'P(2,0)', state: 'proved', code: '0 ≤ 2' },
-    { id: 7, label: 'P(2,1)', state: 'proved', code: '1 ≤ 2' },
-    { id: 8, label: 'P(2,2)', state: 'proved', code: '2 ≤ 2' }
+    { id: 0, label: 'read', state: 'proved', code: 'in bounds' },
+    { id: 1, label: 'write', state: 'proved', code: 'allowed' },
+    { id: 2, label: 'read', state: 'proved', code: 'in bounds' },
+    { id: 3, label: 'write', state: 'proved', code: 'allowed' },
+    { id: 4, label: 'read', state: 'accent', code: 'investigate' },
+    { id: 5, label: 'write', state: 'proved', code: 'allowed' },
+    { id: 6, label: 'read', state: 'proved', code: 'in bounds' },
+    { id: 7, label: 'write', state: 'proved', code: 'allowed' },
+    { id: 8, label: 'read', state: 'proved', code: 'in bounds' }
   ];
 </script>
 
@@ -44,8 +45,8 @@
       <div class="face back">
         {#each cells as cell (cell.id)}
           <div class="tile">
-            <span class="tile-label">SMT#{cell.id}</span>
-            <span class="tile-code">SAT:0</span>
+            <span class="tile-label">every</span>
+            <span class="tile-code">input</span>
           </div>
         {/each}
       </div>
@@ -54,8 +55,8 @@
       <div class="face right">
         {#each cells as cell (cell.id)}
           <div class="tile {cell.id === 4 ? 'cyan' : ''}">
-            <span class="tile-label">VIR.{cell.id}</span>
-            <span class="tile-code">QED</span>
+            <span class="tile-label">VIR</span>
+            <span class="tile-code">model</span>
           </div>
         {/each}
       </div>
@@ -64,8 +65,8 @@
       <div class="face left">
         {#each cells as cell (cell.id)}
           <div class="tile">
-            <span class="tile-label">SHA.{cell.id}</span>
-            <span class="tile-code">OK</span>
+            <span class="tile-label">commit</span>
+            <span class="tile-code">SHA</span>
           </div>
         {/each}
       </div>
@@ -98,7 +99,7 @@
       {#if hoveredCell >= 0}
         OBLIGATION {cells[hoveredCell].label} → {cells[hoveredCell].code}
       {:else}
-        FORMA SMT · PROOF PILOT
+        VERIFICATION IR · EVERY INPUT
       {/if}
     </span>
   </div>
