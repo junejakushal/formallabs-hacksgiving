@@ -248,16 +248,17 @@
           }}
         >
           <span class="pulse-dot" style="color: #10b981;"></span>
-          <span>Forma SMT Proof Pilot & Fly Sprites Verification</span>
+          <span>Formal verification for everyone</span>
           <span style="color: #71717a;">›</span>
         </a>
 
         <h1 class="hero-h1 font-serif-display text-gradient-metallic">
-          Verification for<br />developers
+          Formal verification<br />for every pull request
         </h1>
 
         <p class="hero-subtitle">
-          Forma checks memory-safety and undefined-behaviour obligations of a C project's sources at each pushed commit with a build recipe, on isolated Fly Sprites, and lists up to 100 of the unproven ones by file and line.
+          FormalLabs formally verifies your program on every push and proves it secure using our trusted Verification IR.
+          Where a proof fails, an AI agent investigates, and it reports a bug only with a sanitizer-confirmed proof of concept and a checked patch.
         </p>
 
         <div class="hero-ctas">
@@ -293,6 +294,35 @@
       <div class="hero-right">
         <HeroCube />
       </div>
+    </div>
+  </section>
+
+  <!-- WHAT FORMAL VERIFICATION IS: three steps a reader who doesn't write code can follow -->
+  <section id="formal-verification" class="explain-section" aria-labelledby="explain-heading">
+    <div class="control-container">
+      <div class="control-header">
+        <h2 id="explain-heading" class="control-h2 text-gradient-metallic">What is formal verification?</h2>
+        <p class="control-sub">
+          Testing tries the inputs you thought of; formal verification proves the program safe for every input.
+        </p>
+      </div>
+      <ol class="explain-steps">
+        <li>
+          <span class="explain-step-name font-mono-code">1 · Model</span>
+          <p>Your code is compiled into our trusted Verification IR, a precise model of what the program does.</p>
+        </li>
+        <li>
+          <span class="explain-step-name font-mono-code">2 · Prove</span>
+          <p>Every memory access gets a proof obligation: a read stays inside its buffer, a write is allowed. A solver proves each one for every possible input, not just tested ones.</p>
+        </li>
+        <li>
+          <span class="explain-step-name font-mono-code">3 · Investigate</span>
+          <p>Where a proof fails, an AI agent (Claude, on a Fly.io Sprite, through the Sprites Anthropic connector) investigates, writes a proof of concept that the project's own sanitizer must confirm, and proposes a patch the host checks.</p>
+        </li>
+      </ol>
+      <p class="explain-outcome">
+        A run is <strong>proven</strong> when every obligation is proved, and <strong>investigated</strong> where one isn't.
+      </p>
     </div>
   </section>
 
@@ -836,7 +866,7 @@ jobs:
   }
 
   .hero-h1 {
-    font-size: clamp(3.6rem, 7.2vw, 6.2rem);
+    font-size: clamp(3.2rem, 5.6vw, 4.8rem);  /* the headline's second line fits the column whole */
     margin: 26px 0 22px;
   }
 
@@ -858,6 +888,49 @@ jobs:
   .hero-btn {
     padding: 13px 24px;
     font-size: 15px;
+  }
+
+  /* What formal verification is: three steps side by side, stacked on a phone */
+  .explain-section {
+    padding: 72px 0 24px;
+  }
+  .explain-steps {
+    list-style: none;
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 20px;
+    margin: 0;
+    padding: 0;
+  }
+  @media (max-width: 860px) {
+    .explain-steps {
+      grid-template-columns: 1fr;
+    }
+  }
+  .explain-steps li {
+    padding: 24px;
+    border: 1px solid var(--border-hairline);
+    border-radius: 16px;
+    background: rgba(255, 255, 255, 0.02);
+  }
+  .explain-step-name {
+    color: var(--accent-emerald);
+    font-size: 13px;
+  }
+  .explain-steps p {
+    margin: 10px 0 0;
+    color: var(--text-secondary);
+    font-size: 15.5px;
+    line-height: 1.6;
+  }
+  .explain-outcome {
+    margin: 28px auto 0;
+    text-align: center;
+    color: var(--text-secondary);
+    font-size: 15.5px;
+  }
+  .explain-outcome strong {
+    color: var(--text-primary);
   }
 
   /* Control Center Section */
