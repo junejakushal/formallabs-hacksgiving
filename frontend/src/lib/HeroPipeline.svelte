@@ -16,7 +16,8 @@
   import { onMount } from 'svelte';
 
   // Each stage's label: a line for the list without WebGL2, its color, its anchor in the scene and the side of it the
-  // label sits on, when it is lit (seconds into the loop), when it leaves (default RESET), and when it is lit again
+  // label sits on, when it is lit (seconds into the loop), when it leaves (default LABEL_RESET_SECONDS), and when it
+  // is lit again
   const STAGES = [
     { name: 'Code', detail: 'your C program', color: '#38bdf8', anchor: [-3.3, 1.1, 0], side: 'above',
       from: 0.0, to: 2.8, leaves: 2.8 },
@@ -31,8 +32,8 @@
     { name: 'Patch', detail: 'a fix, then verified again', color: '#10b981', anchor: [1.76, 2.2, 0], side: 'right',
       from: 10.1, to: 11.9, leaves: 11.9 }
   ];
-  const RESET = 13.0;  // every label leaves as the lattice shrinks away
-  const SIDES = { above: [0, -1], below: [0, 1], left: [-1, 0], right: [1, 0] };
+  const LABEL_RESET_SECONDS = 13.0;  // every label leaves as the lattice shrinks away
+  const OFFSET_BY_SIDE = { above: [0, -1], below: [0, 1], left: [-1, 0], right: [1, 0] };
   const DESCRIPTION = 'How FormalLabs works, in six steps. 1, Code: tiles of source code drift in. 2, Verification IR: ' +
     'they pass into a glowing prism, the Verification IR. 3, Proofs: a lattice of cubes comes out, one per proof ' +
     'obligation, and they turn green one after another as they are proved; one turns a dim red, its proof failed. ' +
@@ -40,7 +41,7 @@
     'the sanitizer confirms the bug. 6, Patch: a patch slots onto the cube, it turns green and drops back into the ' +
     'lattice, now all green.';
 
-  let host, canvas, trail;
+  let host, canvas, trailLine;
   const labels = [];
   let mode = $state('loading');  // 'scene' once the first frame is drawn; 'row' without WebGL2
 
@@ -57,24 +58,29 @@
     // is lit while its stage plays (`--lit`); the summary shows and lights every label and draws the path through them.
     function show(time, summary) {
       scene.draw(time, summary);
-      const [boxWidth, boxHeight] = [host.clientWidth, host.clientHeight];
-      const inside = (place, half, size) => Math.min(Math.max(place, half + 4), size - half - 4);
-      const centers = scene.project(STAGES.map((stage) => stage.anchor)).map(([left, top], index) => {
-        const [width, height] = labelSizes[index], [across, down] = SIDES[STAGES[index].side];
-        return [inside(left + across * (width / 2 + 6), width / 2, boxWidth),
-          inside(top + down * (height / 2 + 6), height / 2, boxHeight)];
+      const [containerWidth, containerHeight] = [host.clientWidth, host.clientHeight];
+      const clampLabelCoordinate = (coordinate, halfExtent, containerExtent) =>
+        Math.min(Math.max(coordinate, halfExtent + 4), containerExtent - halfExtent - 4);
+      const labelCenters = scene.project(STAGES.map((stage) => stage.anchor)).map(([left, top], index) => {
+        const [width, height] = labelSizes[index];
+        const [horizontalDirection, verticalDirection] = OFFSET_BY_SIDE[STAGES[index].side];
+        return [clampLabelCoordinate(left + horizontalDirection * (width / 2 + 6), width / 2, containerWidth),
+          clampLabelCoordinate(top + verticalDirection * (height / 2 + 6), height / 2, containerHeight)];
       });
       STAGES.forEach((stage, index) => {
-        const arrived = pipeline.phase(time, stage.from, stage.from + 0.35);
-        const leaves = Math.min(stage.leaves ?? RESET, RESET);
-        const shown = arrived * (1 - pipeline.phase(time, leaves, leaves + 0.5)) * (1 - pipeline.phase(time, RESET, RESET + 0.6));
-        const lit = arrived * (1 - pipeline.phase(time, stage.to, stage.to + 0.4))
+        const arrivalProgress = pipeline.phase(time, stage.from, stage.from + 0.35);
+        const leaves = Math.min(stage.leaves ?? LABEL_RESET_SECONDS, LABEL_RESET_SECONDS);
+        const shown = arrivalProgress * (1 - pipeline.phase(time, leaves, leaves + 0.5))
+          * (1 - pipeline.phase(time, LABEL_RESET_SECONDS, LABEL_RESET_SECONDS + 0.6));
+        const lit = arrivalProgress * (1 - pipeline.phase(time, stage.to, stage.to + 0.4))
           + (stage.again ? pipeline.phase(time, stage.again, stage.again + 0.35) : 0);
         labels[index].style.opacity = String(summary ? 1 : shown);
         labels[index].style.setProperty('--lit', String(summary ? 1 : lit));
-        labels[index].style.transform = `translate(${centers[index][0]}px, ${centers[index][1]}px) translate(-50%, -50%)`;
+        labels[index].style.transform =
+          `translate(${labelCenters[index][0]}px, ${labelCenters[index][1]}px) translate(-50%, -50%)`;
       });
-      trail.setAttribute('points', summary ? centers.map((center) => center.join(',')).join(' ') : '');
+      trailLine.setAttribute('points',
+        summary ? labelCenters.map((labelCenter) => labelCenter.join(',')).join(' ') : '');
     }
     function frame(now) {
       loopTime = (loopTime + Math.min(now - lastFrame, 100) / 1000) % pipeline.LOOP_SECONDS;  // a long gap is one frame
@@ -155,7 +161,7 @@
 </script>
 
 <div class="pipeline" class:row={mode === 'row'} data-mode={mode} bind:this={host}>
-  <svg class="trail" aria-hidden="true"><polyline bind:this={trail} /></svg>
+  <svg class="trail" aria-hidden="true"><polyline bind:this={trailLine} /></svg>
   <div class="picture" role="img" aria-label={DESCRIPTION}><canvas bind:this={canvas}></canvas></div>
   <ol class="stages" aria-label="How FormalLabs works" aria-hidden={mode !== 'row'}>
     {#each STAGES as stage, index (stage.name)}

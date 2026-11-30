@@ -58,8 +58,9 @@ export function buildScene(canvas) {
   const sun = new DirectionalLight('#ffffff', 1.6), flashLight = new PointLight('#f43f5e', 0, 6);
   sun.position.set(3, 6, 5);
   scene.add(new AmbientLight('#ffffff', 0.6), sun, flashLight);
-  const pending = new Color('#3f3f46'), proved = new Color('#10b981'), unproven = new Color('#f43f5e');
-  const doubt = new Color('#3a0d16'), white = new Color('#ffffff');  // doubt: the failed proof's deep crimson
+  const pendingColor = new Color('#3f3f46'), provedColor = new Color('#10b981'), unprovenColor = new Color('#f43f5e');
+  const unconfirmedFailureColor = new Color('#3a0d16');  // a failed proof the sanitizer has not confirmed yet
+  const whiteColor = new Color('#ffffff');
 
   // A soft round glow, added to whatever is behind it
   const glowTexture = paintTexture(64, 64, (context) => {
@@ -132,21 +133,21 @@ export function buildScene(canvas) {
   // The left column's top cube: decided third, so the failure shows early, with room for labels on its right
   const failingIndex = 2;
   const failing = cubes[failingIndex];
-  const failingEdge = outline(cubeGeometry, '#f43f5e');  // a second red edge just outside the first, a thicker line
-  failingEdge.scale.setScalar(1.07);
-  failing.add(failingEdge);
+  const failingCubeEdge = outline(cubeGeometry, '#f43f5e');  // a second red edge just outside the first, a thicker line
+  failingCubeEdge.scale.setScalar(1.07);
+  failing.add(failingCubeEdge);
   // A dashed line from the slot's top up to the lifted cube, one unit long before it is scaled to the gap
-  const tether = new Line(new BufferGeometry().setFromPoints([new Vector3(0, 0, 0), new Vector3(0, 1, 0)]),
+  const liftedCubeTether = new Line(new BufferGeometry().setFromPoints([new Vector3(0, 0, 0), new Vector3(0, 1, 0)]),
     new LineDashedMaterial({ color: '#a1a1aa', dashSize: 0.07, gapSize: 0.06, transparent: true }));
-  tether.computeLineDistances();
-  tether.position.copy(failing.userData.slot).add(new Vector3(0, 0.23, 0));
-  scene.add(tether);
+  liftedCubeTether.computeLineDistances();
+  liftedCubeTether.position.copy(failing.userData.slot).add(new Vector3(0, 0.23, 0));
+  scene.add(liftedCubeTether);
 
   // Agent: a bright orb with a lavender glow, its own color, and a ring that turns round it as it scans
   const orb = new Mesh(new SphereGeometry(0.12, 24, 16), new MeshBasicMaterial({ color: '#ede9fe' }));
-  const scanRing = new Mesh(new RingGeometry(0.19, 0.21, 40), new MeshBasicMaterial({ color: '#c4b5fd',
+  const agentScanRing = new Mesh(new RingGeometry(0.19, 0.21, 40), new MeshBasicMaterial({ color: '#c4b5fd',
     side: DoubleSide, transparent: true, opacity: 0.8 }));
-  orb.add(scanRing);
+  orb.add(agentScanRing);
   scene.add(orb);
   const orbGlow = glow('#c4b5fd');
   const liftAt = (time) => 1.5 * (phase(time, 6.5, 7.2) - phase(time, 11.4, 12.1));
@@ -175,23 +176,23 @@ export function buildScene(canvas) {
 
   // The camera frames the whole pipeline while the code is in view, then moves in on the prism and the lattice.
   // Each framing is a target and the half-width and half-height to fit around it, in scene units.
-  const wide = { target: new Vector3(-0.15, 0.75, 0), halfWidth: 3.85, halfHeight: 2.55 };
-  const close = { target: new Vector3(0.6, 0.8, 0), halfWidth: 2.75, halfHeight: 2.7 };
-  const viewDirection = new Vector3(0.2, 0.35, 1).normalize(), target = new Vector3();
-  function frame(focus) {
+  const wideFraming = { target: new Vector3(-0.15, 0.75, 0), halfWidth: 3.85, halfHeight: 2.55 };
+  const closeFraming = { target: new Vector3(0.6, 0.8, 0), halfWidth: 2.75, halfHeight: 2.7 };
+  const viewDirection = new Vector3(0.2, 0.35, 1).normalize(), cameraTarget = new Vector3();
+  function frameCamera(closeFrameProgress) {
     const halfView = Math.tan((camera.fov * Math.PI) / 360);
-    const halfWidth = wide.halfWidth + (close.halfWidth - wide.halfWidth) * focus;
-    const halfHeight = wide.halfHeight + (close.halfHeight - wide.halfHeight) * focus;
+    const halfWidth = wideFraming.halfWidth + (closeFraming.halfWidth - wideFraming.halfWidth) * closeFrameProgress;
+    const halfHeight = wideFraming.halfHeight + (closeFraming.halfHeight - wideFraming.halfHeight) * closeFrameProgress;
     const distance = Math.max(halfWidth / (halfView * camera.aspect), halfHeight / halfView);  // the tighter fit
-    target.lerpVectors(wide.target, close.target, focus);
-    camera.position.copy(target).addScaledVector(viewDirection, distance);
-    camera.lookAt(target);
+    cameraTarget.lerpVectors(wideFraming.target, closeFraming.target, closeFrameProgress);
+    camera.position.copy(cameraTarget).addScaledVector(viewDirection, distance);
+    camera.lookAt(cameraTarget);
     camera.updateMatrixWorld();
   }
 
   function draw(time, summary = false) {
     // In after the code is absorbed, out again as the lattice shrinks away; the summary keeps the wide framing
-    frame(summary ? 0 : phase(time, 3.0, 4.0) * (1 - phase(time, 12.9, 13.7)));
+    frameCamera(summary ? 0 : phase(time, 3.0, 4.0) * (1 - phase(time, 12.9, 13.7)));
     const lift = liftAt(time);
     // Code: each tile drifts in from the left, waits, then flies into the prism and shrinks away (the summary waits)
     tiles.forEach((tile, index) => {
@@ -220,7 +221,7 @@ export function buildScene(canvas) {
       cube.position.copy(prismCenter).lerp(cube.userData.slot, emerge);
       cube.scale.setScalar(Math.max(0.001, (0.3 + 0.7 * emerge) * (1 - vanish)));
       cube.visible = emerge > 0 && vanish < 1;
-      cube.material.emissive.lerpColors(pending, proved, proves);
+      cube.material.emissive.lerpColors(pendingColor, provedColor, proves);
       cube.material.emissiveIntensity = 0.3 + 0.5 * proves + 0.6 * pulse(time, 12.1, 12.8);
       // Its slot's outline shows while the cube is away: before it comes, while it is lifted, after it vanishes
       const away = Math.max(1 - emerge, vanish, index === failingIndex ? lift / 1.5 : 0);
@@ -230,35 +231,37 @@ export function buildScene(canvas) {
     // The failing cube: dim red and pulsing slowly once its proof fails, red when the sanitizer confirms the bug, green
     // once patched (the summary shows it patched)
     const confirmed = phase(time, 8.7, 9.1), fixed = summary ? 1 : phase(time, 10.7, 11.1);
-    const doubting = failingDecided * (1 - confirmed);
+    const unconfirmedFailureProgress = failingDecided * (1 - confirmed);
     failing.position.y += lift;
     failing.rotation.y = 0.6 * lift * Math.sin(1.5 * time);
-    failing.material.emissive.lerp(doubt, failingDecided).lerp(unproven, confirmed).lerp(proved, fixed);
-    failing.material.emissiveIntensity += doubting * (0.45 + 0.3 * (1 - Math.cos(2 * Math.PI * time / 1.6)))
-      + 0.5 * confirmed + 0.9 * pulse(time, 8.7, 9.5);
+    failing.material.emissive.lerp(unconfirmedFailureColor, failingDecided).lerp(unprovenColor, confirmed)
+      .lerp(provedColor, fixed);
+    failing.material.emissiveIntensity += unconfirmedFailureProgress
+      * (0.45 + 0.3 * (1 - Math.cos(2 * Math.PI * time / 1.6))) + 0.5 * confirmed + 0.9 * pulse(time, 8.7, 9.5);
     // Each cube's edges are its color, lighter; the failing cube's are red, and doubled, from its verdict until fixed
-    cubes.forEach((cube) => cube.children[0].material.color.copy(cube.material.emissive).lerp(white, 0.45));
-    failing.children[0].material.color.lerp(unproven, failingDecided * (1 - fixed));
-    failingEdge.visible = failingDecided * (1 - fixed) > 0.5;
+    cubes.forEach((cube) => cube.children[0].material.color.copy(cube.material.emissive).lerp(whiteColor, 0.45));
+    failing.children[0].material.color.lerp(unprovenColor, failingDecided * (1 - fixed));
+    failingCubeEdge.visible = failingDecided * (1 - fixed) > 0.5;
     // The dashed line spans the gap between the slot's top and the lifted cube's bottom
-    tether.scale.y = Math.max(0.001, lift - 0.46);
-    tether.material.opacity = 0.8 * unit(lift - 0.46);
-    tether.visible = lift > 0.46;
+    liftedCubeTether.scale.y = Math.max(0.001, lift - 0.46);
+    liftedCubeTether.material.opacity = 0.8 * unit(lift - 0.46);
+    liftedCubeTether.visible = lift > 0.46;
     // The orb approaches, swings round the cube and leaves; the summary shows it where it is in the Agent stage
     const orbScale = phase(time, 6.8, 7.1) * (1 - phase(time, 11.5, 11.9));
     orb.position.copy(orbAt(summary ? 8.2 : time));
     orb.scale.setScalar(Math.max(0.001, orbScale));
-    scanRing.rotation.set(1.2 + 0.4 * Math.sin(3 * time), 2 * time, 0);
+    agentScanRing.rotation.set(1.2 + 0.4 * Math.sin(3 * time), 2 * time, 0);
     orbGlow.position.copy(orb.position);
     orbGlow.scale.setScalar(Math.max(0.001, 0.9 * orbScale));
     orb.visible = orbGlow.visible = orbScale > 0;
     // Sanitizer: the flash spreads from the cube and fades; back in its slot, a smaller green one. The summary keeps
     // a faint red glow behind the patched cube.
-    const landed = 0.7 * pulse(time, 12.0, 12.6);
-    flash.material.color.copy(time < 11 || summary ? unproven : proved);
+    const landingFlash = 0.7 * pulse(time, 12.0, 12.6);
+    flash.material.color.copy(time < 11 || summary ? unprovenColor : provedColor);
     flash.position.copy(failing.position).add(new Vector3(0, 0, summary ? -0.35 : 0));
-    flash.scale.setScalar(summary ? 2.6 : time < 11 ? 1.2 + 2.6 * phase(time, 8.7, 9.9) : 1.0 + 1.4 * phase(time, 12.0, 12.6));
-    flash.material.opacity = summary ? 0.5 : Math.max(pulse(time, 8.7, 9.9), landed);
+    flash.scale.setScalar(summary ? 2.6
+      : time < 11 ? 1.2 + 2.6 * phase(time, 8.7, 9.9) : 1.0 + 1.4 * phase(time, 12.0, 12.6));
+    flash.material.opacity = summary ? 0.5 : Math.max(pulse(time, 8.7, 9.9), landingFlash);
     flash.visible = flash.material.opacity > 0;
     flashLight.position.copy(failing.position);
     flashLight.intensity = summary ? 0 : 14 * pulse(time, 8.7, 9.5);
@@ -270,17 +273,17 @@ export function buildScene(canvas) {
     renderer.render(scene, camera);
   }
 
-  let size = [1, 1];
+  let canvasSize = [1, 1];
   function resize(width, height) {
-    size = [width, height];
+    canvasSize = [width, height];
     renderer.setSize(width, height, false);
     camera.aspect = width / height;
     camera.updateProjectionMatrix();
   }
   // Each scene point's place in the canvas, in pixels, as the last drawn frame's camera sees it
-  const project = (points) => points.map((point) => {
-    const projected = new Vector3(...point).project(camera);
-    return [((projected.x + 1) / 2) * size[0], ((1 - projected.y) / 2) * size[1]];
+  const project = (scenePoints) => scenePoints.map((scenePoint) => {
+    const normalizedPoint = new Vector3(...scenePoint).project(camera);
+    return [((normalizedPoint.x + 1) / 2) * canvasSize[0], ((1 - normalizedPoint.y) / 2) * canvasSize[1]];
   });
 
   function dispose() {
