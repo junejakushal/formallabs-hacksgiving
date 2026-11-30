@@ -660,23 +660,6 @@ jobs:
     </div>
   </section>
 
-  <!-- EDITORIAL TESTIMONIAL QUOTE -->
-  <section class="quote-section">
-    <div class="quote-container">
-      <div class="quote-mark">“</div>
-      <blockquote class="editorial-quote font-serif-display text-gradient-metallic">
-        FormalLabs dispatches each pushed commit to an isolated Fly Sprite, and keeps every run's result with its timeline of worker events.
-      </blockquote>
-      <div class="quote-author">
-        <div class="author-avatar">FL</div>
-        <div class="author-meta">
-          <strong>FormalLabs Systems Architecture</strong>
-          <span>Fly Machines · Fly Sprites · Forma SMT · Resend</span>
-        </div>
-      </div>
-    </div>
-  </section>
-
   <!-- FINAL SERIF CTA & GIANT WATERMARK FOOTER -->
   <section class="spotlight-horizon final-cta-section">
     <div class="final-cta-inner">
@@ -1555,55 +1538,6 @@ jobs:
     display: flex;
     justify-content: center;
     gap: 12px;
-  }
-
-  /* Editorial Quote */
-  .quote-section {
-    padding: 72px 24px 96px;
-  }
-  .quote-container {
-    max-width: 860px;
-    margin: 0 auto;
-    text-align: center;
-  }
-  .quote-mark {
-    font-family: var(--font-serif);
-    font-size: 64px;
-    line-height: 1;
-    color: #34d399;
-    margin-bottom: 12px;
-  }
-  .editorial-quote {
-    font-size: clamp(2rem, 3.8vw, 3.1rem);
-    line-height: 1.18;
-    margin-bottom: 28px;
-  }
-  .quote-author {
-    display: inline-flex;
-    align-items: center;
-    gap: 12px;
-    text-align: left;
-  }
-  .author-avatar {
-    width: 40px;
-    height: 40px;
-    border-radius: 50%;
-    background: linear-gradient(135deg, #10b981, #38bdf8);
-    color: #000;
-    font-weight: 700;
-    font-size: 13px;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .author-meta {
-    display: flex;
-    flex-direction: column;
-    font-size: 13px;
-  }
-  .author-meta span {
-    color: var(--text-muted);
-    font-size: 12px;
   }
 
   /* Final CTA & Footer */
