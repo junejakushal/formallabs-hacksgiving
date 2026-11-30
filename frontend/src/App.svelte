@@ -1,6 +1,6 @@
 <script>
   import { onMount, tick } from 'svelte';
-  import HeroCube from './lib/HeroCube.svelte';
+  import HeroPipeline from './lib/HeroPipeline.svelte';
   import RunReport, { formatDuration } from './lib/RunReport.svelte';
 
   // Dashboard / Backend state
@@ -293,7 +293,7 @@
       </div>
 
       <div class="hero-right">
-        <HeroCube />
+        <HeroPipeline />
       </div>
     </div>
   </section>
