@@ -842,9 +842,10 @@ jobs:
     align-items: center;
     gap: 48px;
   }
-  @media (max-width: 960px) {  /* one left-aligned column, the pipeline under the text */
+  @media (max-width: 960px) {  /* one left-aligned column, the pipeline close under the text */
     .hero-container {
       grid-template-columns: 1fr;
+      gap: 24px;
     }
   }
 
