@@ -239,11 +239,11 @@
     <div class="hero-container">
       <div class="hero-left">
         <a
-          href="#dashboard"
+          href="#formal-verification"
           class="rainbow-pill"
           onclick={(e) => {
             e.preventDefault();
-            const el = document.getElementById('dashboard');
+            const el = document.getElementById('formal-verification');
             if (el) el.scrollIntoView({ behavior: 'smooth' });
           }}
         >
@@ -253,12 +253,13 @@
         </a>
 
         <h1 class="hero-h1 font-serif-display text-gradient-metallic">
-          Formal verification<br />for every pull request
+          Formal verification<br />for every push
         </h1>
 
         <p class="hero-subtitle">
-          FormalLabs formally verifies your program on every push and proves it secure using our trusted Verification IR.
-          Where a proof fails, an AI agent investigates, and it reports a bug only with a sanitizer-confirmed proof of concept and a checked patch.
+          <span class="hero-lead">Testing tries the inputs you thought of; formal verification proves the program safe for every input.</span>
+          FormalLabs formally verifies your C program on every push and proves it secure using our trusted Verification IR.
+          Where a proof fails, an AI agent is sent to look for a real bug: it confirms one only when the project's own sanitizer catches it, and tries to write a fix that FormalLabs then tests.
         </p>
 
         <div class="hero-ctas">
@@ -303,25 +304,27 @@
       <div class="control-header">
         <h2 id="explain-heading" class="control-h2 text-gradient-metallic">What is formal verification?</h2>
         <p class="control-sub">
-          Testing tries the inputs you thought of; formal verification proves the program safe for every input.
+          For the C sources your build recipe lists, on every push:
         </p>
       </div>
       <ol class="explain-steps">
         <li>
           <span class="explain-step-name font-mono-code">1 · Model</span>
-          <p>Your code is compiled into our trusted Verification IR, a precise model of what the program does.</p>
+          <p>Your C code is compiled into our trusted Verification IR, a precise model of what the program does.</p>
         </li>
         <li>
           <span class="explain-step-name font-mono-code">2 · Prove</span>
-          <p>Every memory access gets a proof obligation: a read stays inside its buffer, a write is allowed. A solver proves each one for every possible input, not just tested ones.</p>
+          <p>Every memory access gets a proof obligation: a read stays inside its buffer, a write lands only in memory the program owns. A solver tries to prove each one for every input, not just the ones a test tried.</p>
         </li>
         <li>
           <span class="explain-step-name font-mono-code">3 · Investigate</span>
-          <p>Where a proof fails, an AI agent (Claude, on a Fly.io Sprite, through the Sprites Anthropic connector) investigates, writes a proof of concept that the project's own sanitizer must confirm, and proposes a patch the host checks.</p>
+          <p>Where a proof fails, an AI agent is sent to find an input that crashes the program. It's a bug only if the project's own sanitizer, a built-in checker, catches it. The agent then tries a fix, which FormalLabs tests.</p>
+          <p class="explain-stack">Claude, on a Fly.io Sprite, through the Sprites Anthropic connector.</p>
         </li>
       </ol>
       <p class="explain-outcome">
-        A run is <strong>proven</strong> when every obligation is proved, and <strong>investigated</strong> where one isn't.
+        A run is <strong>Proved</strong> when every obligation is proved, <strong>Unproven</strong> when a proof fails at a line of your code,
+        or <strong>Inconclusive</strong> when one is left unsettled. Without a build recipe, a commit is <strong>Skipped</strong>.
       </p>
     </div>
   </section>
@@ -343,7 +346,7 @@
           {#if authState.githubSignedIn}
             Inspect advisory verification runs for your connected GitHub repositories and drill into SMT proof evidence.
           {:else}
-            Configure zero-secret GitHub Actions OIDC verification in minutes. Sign in with GitHub to inspect runs for your connected repositories.
+            Configure zero-secret GitHub Actions OIDC verification. Sign in with GitHub to inspect runs for your connected repositories.
           {/if}
         </p>
       </div>
@@ -632,6 +635,9 @@
                     <strong>Add the workflow.</strong> Create <code class="font-mono-code">.github/workflows/formallabs.yml</code> with the YAML snippet. If you already have a push workflow, add the <code class="font-mono-code">verify</code> job under its <code class="font-mono-code">jobs</code> section. GitHub OIDC authenticates the run automatically.
                   </li>
                   <li>
+                    <strong>Add a build recipe.</strong> Add <code class="font-mono-code">.formallabs/build.json</code> listing your C sources. A commit without one is skipped.
+                  </li>
+                  <li>
                     <strong>Commit and push.</strong> Open the FormalLabs job summary in GitHub Actions and follow its dashboard link.
                   </li>
                 </ol>
@@ -678,7 +684,7 @@ jobs:
         Formal verification,<br />on every push.
       </h2>
       <p class="final-sub">
-        Connect your repository, and every push is formally verified on an isolated Fly.io Sprite.
+        Connect your C repository and add a build recipe, and every push is formally verified on an isolated Fly.io Sprite.
       </p>
       <div class="hero-ctas" style="justify-content: center;">
         {#if authState.githubSignedIn}
@@ -877,6 +883,11 @@ jobs:
     max-width: 540px;
     margin-bottom: 34px;
   }
+  .hero-lead {  /* the plain definition, on its own line above the product sentence */
+    display: block;
+    margin-bottom: 10px;
+    color: var(--text-primary);
+  }
 
   .hero-ctas {
     display: flex;
@@ -922,6 +933,9 @@ jobs:
     color: var(--text-secondary);
     font-size: 15.5px;
     line-height: 1.6;
+  }
+  .explain-steps .explain-stack {  /* who does the investigating, under the step's plain description */
+    font-size: 13px;
   }
   .explain-outcome {
     margin: 28px auto 0;
