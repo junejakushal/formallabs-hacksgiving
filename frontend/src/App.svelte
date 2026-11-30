@@ -842,15 +842,12 @@ jobs:
     align-items: center;
     gap: 48px;
   }
-  @media (max-width: 960px) {
+  @media (max-width: 960px) {  /* one left-aligned column, without the cube, so the explanation follows the hero */
     .hero-container {
       grid-template-columns: 1fr;
-      text-align: center;
     }
-    .hero-left {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
+    .hero-right {
+      display: none;
     }
   }
 
@@ -1598,7 +1595,7 @@ jobs:
     }
   }
   .footer-addr {
-    color: var(--text-muted);
+    color: var(--text-secondary);
     font-size: 13.5px;
     line-height: 1.6;
     margin: 14px 0 20px;
@@ -1614,6 +1611,7 @@ jobs:
     background: rgba(16, 185, 129, 0.08);
     color: #34d399;
     font-size: 11.5px;
+    white-space: nowrap;
   }
   .footer-col {
     display: flex;
@@ -1628,7 +1626,7 @@ jobs:
   }
   .footer-col a {
     font-size: 13.5px;
-    color: var(--text-muted);
+    color: var(--text-secondary);
     transition: color 0.15s ease;
   }
   .footer-col a:hover {
